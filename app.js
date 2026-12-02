@@ -2,7 +2,7 @@
 /* =========================================================
    NDs · Versátil — versão 2 (multiusuário)
    ========================================================= */
-const VERSAO = '2.1.3';
+const VERSAO = '2.2';
 const KEY = 'nds2.dados', KEY_SYNC = 'nds2.sync', KEY_EU = 'nds2.eu', KEY_DIR = 'nds2.dirOk', KEY_PIN = 'nds2.admPub';
 const SALT = 'versatil-nds-v2', SALT_V1 = 'versatil-nds-v1';
 const SYNC_URL = 'https://caderno-sync.lc-br.workers.dev';
@@ -1730,12 +1730,12 @@ function gerarXlsx(abas) {
   const rels = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>`;
   const wb = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets>${abas.map((a, i) => `<sheet name="${xesc(a.nome)}" sheetId="${i + 1}" r:id="rId${i + 1}"/>`).join('')}</sheets></workbook>`;
   const wbr = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${abas.map((a, i) => `<Relationship Id="rId${i + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet${i + 1}.xml"/>`).join('')}<Relationship Id="rId${abas.length + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>`;
-  const st = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><numFmts count="1"><numFmt numFmtId="164" formatCode="dd/mm/yyyy"/></numFmts><fonts count="2"><font><sz val="11"/><name val="Calibri"/></font><font><b/><sz val="11"/><color rgb="FFFFFFFF"/><name val="Calibri"/></font></fonts><fills count="3"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FFE3262B"/><bgColor indexed="64"/></patternFill></fill></fills><borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="3"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/><xf numFmtId="164" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/><xf numFmtId="0" fontId="1" fillId="2" borderId="0" xfId="0" applyFont="1" applyFill="1"/></cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>`;
+  const st = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><numFmts count="1"><numFmt numFmtId="164" formatCode="dd/mm/yyyy"/></numFmts><fonts count="4"><font><sz val="11"/><name val="Calibri"/></font><font><b/><sz val="11"/><color rgb="FFFFFFFF"/><name val="Calibri"/></font><font><b/><sz val="11"/><name val="Calibri"/></font><font><i/><sz val="10"/><color rgb="FF6B6E76"/><name val="Calibri"/></font></fonts><fills count="7"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FFE3262B"/><bgColor indexed="64"/></patternFill></fill><fill><patternFill patternType="solid"><fgColor rgb="FFDCE6F7"/><bgColor indexed="64"/></patternFill></fill><fill><patternFill patternType="solid"><fgColor rgb="FFDDF1E4"/><bgColor indexed="64"/></patternFill></fill><fill><patternFill patternType="solid"><fgColor rgb="FFFDE7CC"/><bgColor indexed="64"/></patternFill></fill><fill><patternFill patternType="solid"><fgColor rgb="FFF9D3D3"/><bgColor indexed="64"/></patternFill></fill></fills><borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="15"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/><xf numFmtId="164" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/><xf numFmtId="0" fontId="1" fillId="2" borderId="0" xfId="0" applyFont="1" applyFill="1"/><xf numFmtId="4" fontId="0" fillId="3" borderId="0" xfId="0" applyNumberFormat="1" applyFill="1"/><xf numFmtId="4" fontId="0" fillId="4" borderId="0" xfId="0" applyNumberFormat="1" applyFill="1"/><xf numFmtId="4" fontId="0" fillId="5" borderId="0" xfId="0" applyNumberFormat="1" applyFill="1"/><xf numFmtId="4" fontId="0" fillId="6" borderId="0" xfId="0" applyNumberFormat="1" applyFill="1"/><xf numFmtId="4" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/><xf numFmtId="0" fontId="2" fillId="0" borderId="0" xfId="0" applyFont="1"/><xf numFmtId="0" fontId="0" fillId="3" borderId="0" xfId="0" applyFill="1"/><xf numFmtId="0" fontId="0" fillId="4" borderId="0" xfId="0" applyFill="1"/><xf numFmtId="0" fontId="0" fillId="5" borderId="0" xfId="0" applyFill="1"/><xf numFmtId="0" fontId="0" fillId="6" borderId="0" xfId="0" applyFill="1"/><xf numFmtId="4" fontId="2" fillId="0" borderId="0" xfId="0" applyNumberFormat="1" applyFont="1"/><xf numFmtId="0" fontId="3" fillId="0" borderId="0" xfId="0" applyFont="1"/></cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>`;
   return zipar([
     { nome: '[Content_Types].xml', dados: enc.encode(ct) }, { nome: '_rels/.rels', dados: enc.encode(rels) },
     { nome: 'xl/workbook.xml', dados: enc.encode(wb) }, { nome: 'xl/_rels/workbook.xml.rels', dados: enc.encode(wbr) },
     { nome: 'xl/styles.xml', dados: enc.encode(st) },
-    ...abas.map((a, i) => ({ nome: `xl/worksheets/sheet${i + 1}.xml`, dados: enc.encode(planilha(a.cab, a.linhas, a.larg)) })),
+    ...abas.map((a, i) => ({ nome: `xl/worksheets/sheet${i + 1}.xml`, dados: enc.encode(a.xml || planilha(a.cab, a.linhas, a.larg)) })),
   ]);
 }
 const dt = ts => ts ? { d: ts.slice(0, 10) } : '';
@@ -1878,52 +1878,89 @@ function celula(oid, emp, comp) {
   return { tipo: 'vazio', st: null, valor: null, ref: null };
 }
 const linhasStatus = () => obrasOrd().map(o => ({ o, emps: ['v', ...empresas(o).map(e => e.id)] }));
-function somaStatus(soObra, ano) {
+/* ---------- filtros da aba Status ---------- */
+const FILTRO_ST = [['aguard', 'Aguardando envio'], ['env', 'Enviada'], ['aprov', 'Aprovada, não paga'], ['paga', 'Paga']];
+function limitesComp() {
+  let min = compPadrao(), max = compPadrao();
+  for (const x of [...S.nds, ...S.recs, ...S.grade]) if (x.comp) { if (x.comp < min) min = x.comp; if (x.comp > max) max = x.comp; }
+  return { min, max };
+}
+function periodoStatus() {
+  let de = ui.stDe || addM(compPadrao(), -11), ate = ui.stAte || compPadrao();
+  if (de > ate) [de, ate] = [ate, de];
+  return { de, ate };
+}
+function mesesStatus() {
+  const { de, ate } = periodoStatus(), out = [];
+  for (let m = de, g = 0; m <= ate && g < 240; m = addM(m, 1), g++) out.push(m);
+  return out;
+}
+const stSel = () => ui.stSts || [];
+const passaSt = st => !!st && (!stSel().length || stSel().includes(st));
+const linhasFiltradas = () => linhasStatus().filter(({ o }) => !ui.stObra || o.id === ui.stObra);
+function somaStatus() {
   const t = { receber: 0, nReceber: 0, pagar: 0, nPagar: 0, env: 0, aguard: 0, totV: 0, nTotV: 0, totC: 0, nTotC: 0 };
-  const vistos = new Set();
-  const conta = (emp, c) => {
-    if (!c.st) return;
+  for (const { o, emps } of linhasFiltradas()) for (const emp of emps) for (const comp of mesesStatus()) {
+    const c = celula(o.id, emp, comp);
+    if (!passaSt(c.st)) continue;
     if (c.valor != null) { if (emp === 'v') { t.totV += c.valor; t.nTotV++; } else { t.totC += c.valor; t.nTotC++; } }
     if (c.st === 'aprov') { if (emp === 'v') { t.receber += c.valor || 0; t.nReceber++; } else { t.pagar += c.valor || 0; t.nPagar++; } }
     if (c.st === 'env') t.env++;
     if (c.st === 'aguard') t.aguard++;
-  };
-  for (const { o, emps } of linhasStatus()) {
-    if (soObra && o.id !== soObra) continue;
-    const comps = new Set([compPadrao()]);
-    for (const n of S.nds) if (n.obra === o.id) comps.add(n.comp);
-    for (const r of S.recs) if (r.obra === o.id) comps.add(r.comp);
-    for (const g of S.grade) if (g.obra === o.id) comps.add(g.comp);
-    for (const emp of emps) for (const comp of comps) { if (ano && !comp.startsWith(ano + '-')) continue; const k = o.id + emp + comp; if (vistos.has(k)) continue; vistos.add(k); conta(emp, celula(o.id, emp, comp)); }
   }
   return t;
-}
-function mesesStatus() {
-  if (ui.stAno) return Array.from({ length: 12 }, (_, i) => `${ui.stAno}-${pad(i + 1)}`);
-  const fim = compPadrao(); return Array.from({ length: 12 }, (_, i) => addM(fim, i - 11));
 }
 function anosStatus() {
   const a = new Set([+compPadrao().slice(0, 4)]);
   for (const x of [...S.nds, ...S.recs, ...S.grade]) if (x.comp) a.add(+x.comp.slice(0, 4));
   return [...a].sort((x, y) => y - x);
 }
+function presetAtivo() {
+  const { de, ate } = periodoStatus(), lim = limitesComp();
+  if (de === addM(compPadrao(), -11) && ate === compPadrao()) return '12';
+  if (de === lim.min && ate === lim.max) return 'tudo';
+  if (de.slice(5) === '01' && ate.slice(5) === '12' && de.slice(0, 4) === ate.slice(0, 4)) return de.slice(0, 4);
+  return '';
+}
+const filtrosAtivos = () => !!(ui.stObra || stSel().length || ui.stDe || ui.stAte);
+function descFiltros() {
+  const { de, ate } = periodoStatus(), p = [];
+  p.push(ui.stObra ? obraNome(obra(ui.stObra)) : 'Todas as obras');
+  p.push(`${mesCurto(de)} a ${mesCurto(ate)}`);
+  p.push(stSel().length ? stSel().map(k => ST_CEL[k].nome).join(', ') : 'Todas as situações');
+  return p.join(' · ');
+}
 function vStatus() {
-  ui.stAno ??= null;
   if (ui.stObra && !obra(ui.stObra)) ui.stObra = '';
-  const meses = mesesStatus(), t = somaStatus(ui.stObra, ui.stTotAno), atual = compPadrao(), linhas = linhasStatus();
+  const meses = mesesStatus(), t = somaStatus(), atual = compPadrao(), linhas = linhasFiltradas(), { de, ate } = periodoStatus(), pa = presetAtivo();
+  if (!linhasStatus().length) return `<div class="ph"><div><h1>Status</h1></div></div><div class="card"><div class="empty">Cadastre as obras para ver o status.</div></div>`;
   const legenda = ORD_CEL.map(k => `<span class="lg"><i class="sw ${k}"></i>${ST_CEL[k].nome}</span>`).join('');
-  const per = `<div class="seg"><button class="${!ui.stAno ? 'on' : ''}" data-act="stAno" data-id="">12 meses</button>${anosStatus().map(a => `<button class="${ui.stAno === a ? 'on' : ''}" data-act="stAno" data-id="${a}">${a}</button>`).join('')}</div>`;
-  if (!linhas.length) return `<div class="ph"><div><h1>Status</h1></div></div><div class="card"><div class="empty">Cadastre as obras para ver o status.</div></div>`;
+  const presets = [['12', '12 meses'], ...anosStatus().slice(0, 4).map(a => [String(a), String(a)]), ['tudo', 'Tudo']];
+  const filtros = `<div class="card stfil">
+    <div class="fg"><label for="stObraSel">Obra</label><select id="stObraSel" data-sel="stObra"><option value="">Todas as obras</option>${obrasOrd().map(o => `<option value="${o.id}" ${ui.stObra === o.id ? 'selected' : ''}>${esc(obraNome(o))}${o.consorcio ? ' · ' + esc(o.consorcio) : ''}</option>`).join('')}</select></div>
+    <div class="fg"><label>Período</label><div class="per"><input type="month" data-sel="stDe" value="${de}" aria-label="De"><span>até</span><input type="month" data-sel="stAte" value="${ate}" aria-label="Até"></div>
+      <div class="seg mini">${presets.map(([k, tx]) => `<button class="${pa === k ? 'on' : ''}" data-act="stPer" data-id="${k}">${tx}</button>`).join('')}</div></div>
+    <div class="fg"><label>Situação <span class="muted" style="font-weight:400">(pode marcar várias)</span></label><div class="chips">${FILTRO_ST.map(([k, tx]) => `<button class="chip stc ${k} ${stSel().includes(k) ? 'on' : ''}" data-act="stSt" data-id="${k}"><i class="sw ${k}"></i>${tx}</button>`).join('')}</div></div>
+    ${filtrosAtivos() ? `<button class="btn ghost sm limpar" data-act="stLimpar">${ico('x')}Limpar filtros</button>` : ''}
+  </div>`;
   const corpo = linhas.map(({ o, emps }) => {
-    const cab = `<tr class="grp"><th class="stk" scope="rowgroup"><button data-act="abrirObra" data-id="${o.id}"><b>${esc(obraNome(o))}</b><span>${esc(o.consorcio || '')}</span></button></th>${meses.map(m => `<td class="${m === atual ? 'cur' : ''}"></td>`).join('')}</tr>`;
-    return cab + emps.map(emp => `<tr><th class="stk emp" scope="row">${esc(empNome(o, emp))}</th>${meses.map(m => {
-      const c = celula(o.id, emp, m), na = c.ref ? anexosDe(c.ref).length : 0;
-      const tit = c.st ? `${empNome(o, emp)} · ${mesCurto(m)} · ${ST_CEL[c.st].nome}${c.valor != null ? ' · ' + brl(c.valor) : ''}${na ? ` · ${plural(na, 'arquivo')}` : ''}` : `${empNome(o, emp)} · ${mesCurto(m)}`;
-      return `<td class="${m === atual ? 'cur' : ''}"><button class="cel ${c.st || 'nada'}" data-act="cel" data-id="${o.id}|${emp}|${m}" title="${esc(tit)}">${c.st ? (c.valor != null ? valorCel(c.valor) : ST_CEL[c.st].curto) : ''}${na ? `<i class="clip"></i>` : ''}</button></td>`;
-    }).join('')}</tr>`).join('');
+    const cab = `<tr class="grp"><th class="stk" scope="rowgroup"><button data-act="abrirObra" data-id="${o.id}"><b>${esc(obraNome(o))}</b><span>${esc(o.consorcio || '')}</span></button></th>${meses.map(m => `<td class="${m === atual ? 'cur' : ''}"></td>`).join('')}<td class="tot"></td></tr>`;
+    return cab + emps.map(emp => {
+      let soma = 0, temValor = false;
+      const tds = meses.map(m => {
+        const c = celula(o.id, emp, m), ok = passaSt(c.st), na = c.ref ? anexosDe(c.ref).length : 0;
+        if (ok && c.valor != null) { soma += c.valor; temValor = true; }
+        const tit = c.st ? `${empNome(o, emp)} · ${mesCurto(m)} · ${ST_CEL[c.st].nome}${c.valor != null ? ' · ' + brl(c.valor) : ''}${na ? ` · ${plural(na, 'arquivo')}` : ''}` : `${empNome(o, emp)} · ${mesCurto(m)}`;
+        const cls = !c.st ? 'nada' : ok ? c.st : 'fora';
+        return `<td class="${m === atual ? 'cur' : ''}"><button class="cel ${cls}" data-act="cel" data-id="${o.id}|${emp}|${m}" title="${esc(tit)}">${ok ? (c.valor != null ? valorCel(c.valor) : ST_CEL[c.st].curto) : ''}${ok && na ? `<i class="clip"></i>` : ''}</button></td>`;
+      }).join('');
+      return `<tr><th class="stk emp" scope="row">${esc(empNome(o, emp))}</th>${tds}<td class="tot num">${temValor ? valorCel(soma) : ''}</td></tr>`;
+    }).join('');
   }).join('');
-  return `<div class="ph"><div><h1>Status</h1><p>Valor e situação de cada ND por mês. Atualiza sozinho com o andamento das NDs.</p></div><div class="sp"></div><div class="acts"><select data-sel="stPrec" aria-label="Precisão dos valores" style="width:auto;height:32px">${PRECISOES.map(([k, t]) => `<option value="${k}" ${PREC === k ? 'selected' : ''}>Valores: ${t}</option>`).join('')}</select>${per}</div></div>
-  <div class="kfil"><label for="stObraSel">Totais de</label><select id="stObraSel" data-sel="stObra" style="width:auto;height:30px"><option value="">Todas as obras</option>${obrasOrd().map(o => `<option value="${o.id}" ${ui.stObra === o.id ? 'selected' : ''}>${esc(obraNome(o))}${o.consorcio ? ' · ' + esc(o.consorcio) : ''}</option>`).join('')}</select><label for="stTotAno">Período</label><select id="stTotAno" data-sel="stTotAno" style="width:auto;height:30px"><option value="">Todo o histórico</option>${anosStatus().map(a => `<option value="${a}" ${String(ui.stTotAno) === String(a) ? 'selected' : ''}>${a}</option>`).join('')}</select></div>
+  return `<div class="ph"><div><h1>Status</h1><p>Valor e situação de cada ND por mês. Atualiza sozinho com o andamento das NDs.</p></div><div class="sp"></div>
+    <div class="acts"><select data-sel="stPrec" aria-label="Precisão dos valores" style="width:auto;height:32px">${PRECISOES.map(([k, tx]) => `<option value="${k}" ${PREC === k ? 'selected' : ''}>Valores: ${tx}</option>`).join('')}</select>
+    <button class="btn" data-act="stExcel">Exportar Excel</button></div></div>
+  ${filtros}
   <div class="kpis">
     <div class="kpi"><div class="l">Valor total das NDs</div><div class="v num">${brl(t.totV)}</div><div class="h">${plural(t.nTotV, 'ND', 'NDs')} da Versátil · consorciadas: ${brl(t.totC)}</div></div>
     <div class="kpi"><div class="l">A receber das consorciadas</div><div class="v num">${brl(t.receber)}</div><div class="h">${plural(t.nReceber, 'ND aprovada', 'NDs aprovadas')} da Versátil, não pagas</div></div>
@@ -1931,10 +1968,77 @@ function vStatus() {
     <div class="kpi"><div class="l">Em andamento</div><div class="v num">${t.env + t.aguard}</div><div class="h">${t.env} aguardando aprovação · ${t.aguard} aguardando envio</div></div>
   </div>
   <div class="card stcard">
-    <div class="ch"><div class="legenda">${legenda}</div></div>
-    <div class="tw stw"><table class="stt p-${PREC}"><thead><tr><th class="stk"></th>${meses.map(m => `<th class="${m === atual ? 'cur' : ''}">${mesCurto(m)}</th>`).join('')}</tr></thead><tbody>${corpo}</tbody></table></div>
+    <div class="ch"><div class="legenda">${legenda}</div><div class="sp"></div><span class="c">${esc(descFiltros())}</span></div>
+    <div class="tw stw"><table class="stt p-${PREC}"><thead><tr><th class="stk"></th>${meses.map(m => `<th class="${m === atual ? 'cur' : ''}">${mesCurto(m)}</th>`).join('')}<th class="tot">Total</th></tr></thead><tbody>${corpo}</tbody></table></div>
   </div>
-  <p class="muted" style="font-size:12.5px;margin-top:10px">Clique numa célula para ver o valor, marcar como paga e anexar o PDF. A linha da Versátil vem das NDs emitidas, e as das consorciadas, das NDs recebidas.</p>`;
+  <p class="muted" style="font-size:12.5px;margin-top:10px">Clique numa célula para ver o valor, marcar como paga e anexar o PDF. A linha da Versátil vem das NDs emitidas, e as das consorciadas, das NDs recebidas. A coluna Total soma só o que passa pelos filtros.</p>`;
+}
+
+/* ---------- Excel da aba Status (respeita os filtros) ---------- */
+function xlsxStatus() {
+  const meses = mesesStatus(), linhas = linhasFiltradas(), sNum = { paga: 3, aprov: 4, env: 5, aguard: 6 }, sTxt = { paga: 9, aprov: 10, env: 11, aguard: 12 };
+  const rows = [];
+  rows.push([{ t: 'Status das NDs · Versátil', s: 8 }]);
+  rows.push([{ t: 'Filtros: ' + descFiltros(), s: 14 }]);
+  rows.push([{ t: `Gerado em ${dmy(todayStr())} às ${nowStr().slice(11, 16)}`, s: 14 }]);
+  rows.push([]);
+  const cab = ['Obra', 'Empresa', ...meses.map(mesCurto), 'Total'].map(t => ({ t, s: 2 }));
+  rows.push(cab);
+  const lista = [];
+  const totMes = meses.map(() => 0);
+  for (const { o, emps } of linhas) for (const emp of emps) {
+    let soma = 0;
+    const r = [{ t: obraNome(o) + (o.consorcio ? ' · ' + o.consorcio : '') }, { t: empNome(o, emp) }];
+    meses.forEach((m, i) => {
+      const c = celula(o.id, emp, m);
+      if (!passaSt(c.st)) { r.push(null); return; }
+      if (c.valor != null) { r.push({ n: c.valor, s: sNum[c.st] }); soma += c.valor; totMes[i] += c.valor; }
+      else r.push({ t: ST_CEL[c.st].curto, s: sTxt[c.st] });
+      const x = c.obj || {};
+      lista.push([{ t: String(o.num) }, { t: o.consorcio || '' }, { t: empNome(o, emp) }, { t: mesCurto(m) }, { t: c.tipo === 'nd' || c.tipo === 'rec' ? (x.num ? String(x.num) : '') : '' },
+        { t: ST_CEL[c.st].nome, s: sTxt[c.st] }, c.valor != null ? { n: c.valor, s: 7 } : null, typeof x.paga === 'string' ? { d: x.paga } : null,
+        { t: c.tipo === 'nd' ? 'ND emitida (app)' : c.tipo === 'rec' ? 'ND recebida (app)' : c.tipo === 'grade' ? 'Registro manual / histórico' : 'Sem ND criada' },
+        { t: c.ref ? anexosDe(c.ref).map(a => a.nome).join(', ') : '' }]);
+    });
+    r.push(soma ? { n: Math.round(soma * 100) / 100, s: 13 } : null);
+    rows.push(r);
+  }
+  rows.push([{ t: 'Total do mês', s: 8 }, null, ...totMes.map(v => v ? { n: Math.round(v * 100) / 100, s: 13 } : null), { n: Math.round(totMes.reduce((a, b) => a + b, 0) * 100) / 100, s: 13 }]);
+  rows.push([]);
+  rows.push([{ t: 'Legenda', s: 8 }]);
+  for (const k of ORD_CEL) rows.push([{ t: ST_CEL[k].nome, s: sTxt[k] }]);
+  const t = somaStatus();
+  const res = [
+    [{ t: 'Resumo', s: 8 }], [{ t: 'Filtros' }, { t: descFiltros() }], [],
+    [{ t: 'Valor total das NDs da Versátil' }, { n: Math.round(t.totV * 100) / 100, s: 13 }], [{ t: 'Valor total das NDs das consorciadas' }, { n: Math.round(t.totC * 100) / 100, s: 13 }],
+    [{ t: 'A receber das consorciadas (aprovadas, não pagas)' }, { n: Math.round(t.receber * 100) / 100, s: 13 }], [{ t: 'A pagar às consorciadas (aprovadas, não pagas)' }, { n: Math.round(t.pagar * 100) / 100, s: 13 }],
+    [{ t: 'Aguardando aprovação' }, { n: t.env }], [{ t: 'Aguardando envio' }, { n: t.aguard }],
+  ];
+  const listaRows = [['Obra', 'Consórcio', 'Empresa', 'Competência', 'Nº ND', 'Situação', 'Valor (R$)', 'Paga em', 'Origem', 'Arquivos'].map(t => ({ t, s: 2 })), ...lista];
+  return gerarXlsx([
+    { nome: 'Status', xml: planilhaLivre(rows, [34, 18, ...meses.map(() => 14), 16], 5, 2) },
+    { nome: 'Lista', xml: planilhaLivre(listaRows, [8, 30, 18, 12, 8, 24, 16, 12, 26, 40], 1, 0) },
+    { nome: 'Resumo', xml: planilhaLivre(res, [48, 60], 0, 0) },
+  ]);
+}
+function planilhaLivre(rows, larg, freezeRow, freezeCol) {
+  const cel = (v, r, c) => {
+    if (!v) return '';
+    const ref = colL(c) + r, s = v.s != null ? ` s="${v.s}"` : '';
+    if (v.d) return `<c r="${ref}" s="1"><v>${serial(v.d)}</v></c>`;
+    if (v.n != null) return `<c r="${ref}"${v.s != null ? s : ' s="7"'}><v>${v.n}</v></c>`;
+    return `<c r="${ref}"${s} t="inlineStr"><is><t xml:space="preserve">${xesc(v.t)}</t></is></c>`;
+  };
+  const pane = freezeRow || freezeCol ? `<pane${freezeCol ? ` xSplit="${freezeCol}"` : ''}${freezeRow ? ` ySplit="${freezeRow}"` : ''} topLeftCell="${colL(freezeCol)}${freezeRow + 1}" activePane="${freezeRow && freezeCol ? 'bottomRight' : freezeRow ? 'bottomLeft' : 'topRight'}" state="frozen"/>` : '';
+  return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetViews><sheetView workbookViewId="0">${pane}</sheetView></sheetViews><cols>${larg.map((w, i) => `<col min="${i + 1}" max="${i + 1}" width="${w}" customWidth="1"/>`).join('')}</cols><sheetData>${rows.map((l, i) => `<row r="${i + 1}">${(l || []).map((v, c) => cel(v, i + 1, c)).join('')}</row>`).join('')}</sheetData></worksheet>`;
+}
+async function exportarStatus() {
+  const { de, ate } = periodoStatus();
+  const blob = xlsxStatus(), nome = `Status NDs ${ui.stObra ? obraNome(obra(ui.stObra)) + ' ' : ''}${de}${de !== ate ? ' a ' + ate : ''}.xlsx`;
+  const file = new File([blob], nome, { type: blob.type });
+  try { if (ehIOS && navigator.canShare && navigator.canShare({ files: [file] })) { await navigator.share({ files: [file] }); return; } }
+  catch (e) { if (e.name === 'AbortError') return; }
+  baixar(blob, nome); toast('Planilha gerada com os filtros atuais');
 }
 
 /* ---------- folha da célula ---------- */
@@ -2082,7 +2186,15 @@ function importarStatus(d) {
 
 /* ---------- ações da aba Status ---------- */
 const A2 = {
-  stAno: v => { ui.stAno = v ? +v : null; render(); },
+  stPer: k => {
+    if (k === '12') { ui.stDe = ''; ui.stAte = ''; }
+    else if (k === 'tudo') { const l = limitesComp(); ui.stDe = l.min; ui.stAte = l.max; }
+    else { ui.stDe = k + '-01'; ui.stAte = k + '-12'; }
+    render();
+  },
+  stSt: k => { const l = stSel(); ui.stSts = l.includes(k) ? l.filter(x => x !== k) : [...l, k]; render(); },
+  stLimpar: () => { ui.stObra = ''; ui.stSts = []; ui.stDe = ''; ui.stAte = ''; render(); },
+  stExcel: () => exportarStatus(),
   cel: id => { const [oid, emp, comp] = partes(id); formCelula(oid, emp, comp); },
   ceSt: k => { document.querySelectorAll('#ceSt button').forEach(b => b.classList.toggle('on', b.dataset.id === k)); const p = $('#cePagaOk'); if (p) p.checked = k === 'paga'; },
   salvarCel: () => {
@@ -2549,7 +2661,7 @@ document.addEventListener('change', async e => {
   if (t.id === 'ntTar') { $('#ntQuando').hidden = !t.checked; return; }
   if (t.id === 'qTar') { $('#qQuando').hidden = !t.checked; return; }
   if (t.dataset.sel === 'ndsObra') { ui.ndsObra = t.value; render(); return; }
-  if (t.dataset.sel === 'stTotAno') { ui.stTotAno = t.value; render(); return; }
+  if (t.dataset.sel === 'stDe' || t.dataset.sel === 'stAte') { if (!t.value) return; const { de, ate } = periodoStatus(); ui.stDe = t.dataset.sel === 'stDe' ? t.value : de; ui.stAte = t.dataset.sel === 'stAte' ? t.value : ate; render(); return; }
   if (t.dataset.sel === 'stObra') { ui.stObra = t.value; render(); return; }
   if (t.dataset.sel === 'stPrec') { PREC = t.value; try { localStorage.setItem('nds2.stPrec', PREC); } catch (e) {} render(); return; }
   if (t.dataset.redraw === 'nd') { lerND(); const o = obra(N.obra); N.num = proxNum(o); N.cats = o.cats.map(c => c.id); drawND(); return; }
