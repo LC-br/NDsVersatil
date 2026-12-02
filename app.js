@@ -2,7 +2,7 @@
 /* =========================================================
    NDs · Versátil — versão 2 (multiusuário)
    ========================================================= */
-const VERSAO = '2.3.3';
+const VERSAO = '2.4';
 const KEY = 'nds2.dados', KEY_SYNC = 'nds2.sync', KEY_EU = 'nds2.eu', KEY_DIR = 'nds2.dirOk', KEY_PIN = 'nds2.admPub';
 const SALT = 'versatil-nds-v2', SALT_V1 = 'versatil-nds-v1';
 const SYNC_URL = 'https://caderno-sync.lc-br.workers.dev';
@@ -205,6 +205,11 @@ const usuarioLogin = l => usuarios().find(u => norm(u.login) === norm(l));
 const cargo = id => cargos().find(c => c.id === id);
 const eu = () => EU && usuario(EU.uid);
 const souAdm = () => !!(eu() && eu().admin);
+/* o que cada cargo vê (sem a lista = vê tudo; administrador vê tudo) */
+const PERMS = [['painel', 'Painel'], ['status', 'Status'], ['nds', 'NDs emitidas'], ['recebidas', 'NDs recebidas'], ['obras', 'Obras'], ['tarefas', 'Tarefas'], ['ind', 'Indicadores'],
+  ['busca', 'Buscar e anotações'], ['equipe', 'Ajustes da equipe', 'etapas, prazos e feriados'], ['dados', 'Exportar planilha e backup']];
+function pode(k) { const u = eu(); if (!u) return false; if (u.admin) return true; const c = cargo(u.cargo); return !c || !Array.isArray(c.abas) || c.abas.includes(k); }
+const abasVisiveis = () => NAV.map(x => x[0]).filter(pode);
 const nomeU = id => (usuario(id) || {}).nome || 'Alguém';
 const primeiro = id => nomeU(id).split(' ')[0];
 const avatar = (id, cls = '') => { const u = usuario(id); return `<span class="av ${u && u.admin ? 'b' : ''} ${cls}" title="${esc(u ? u.nome : '')}">${esc(iniciais(u ? u.nome : '?'))}</span>`; };
@@ -662,6 +667,8 @@ function render() {
   ui.comp ||= compPadrao();
   desenharNav();
   let html, crumb;
+  if (ui.view && !pode({ nd: 'nds', obra: 'obras', busca: 'busca' }[ui.view.t])) ui.view = null;
+  if (NAV.some(x => x[0] === ui.tab) && !pode(ui.tab)) ui.tab = abasVisiveis()[0] || 'ajustes';
   const v = ui.view;
   if (v && v.t === 'nd' && nd(v.id)) { const n = nd(v.id); html = vND(n); crumb = `<button data-act="tab" data-id="nds">NDs emitidas</button> / <b>${esc(ndTitulo(n))}</b>`; }
   else if (v && v.t === 'obra' && obra(v.id)) { const o = obra(v.id); html = vObra(o); crumb = `<button data-act="tab" data-id="obras">Obras</button> / <b>${esc(obraNome(o))}</b>`; }
@@ -682,15 +689,18 @@ function desenharNav() {
   const nAbertas = S.nds.filter(n => !concluida(n)).length, np = souAdm() ? pendentes().length : 0;
   const ct = { nds: nAbertas, recebidas: nr, tarefas: nt };
   const link = (id, nome, ic, extra = '') => `<a data-act="tab" data-id="${id}" class="${ativo === id ? 'on' : ''}">${ico(ic)}${nome}${extra}</a>`;
-  $('#nav').innerHTML = NAV.map(([id, nome, ic]) => link(id, nome, ic, ct[id] ? `<span class="ct ${id === 'tarefas' ? 'al' : ''}">${ct[id]}</span>` : '')).join('')
+  document.body.classList.toggle('sem-busca', !pode('busca'));
+  $('#nav').innerHTML = NAV.filter(([id]) => pode(id)).map(([id, nome, ic]) => link(id, nome, ic, ct[id] ? `<span class="ct ${id === 'tarefas' ? 'al' : ''}">${ct[id]}</span>` : '')).join('')
     + `<div class="sec">${souAdm() ? 'Administração' : 'Conta'}</div>`
     + (souAdm() ? link('usuarios', 'Usuários e cargos', 'users', np ? `<span class="ct al">${np}</span>` : '') : '')
     + link('ajustes', 'Ajustes', 'cog');
   const u = eu(), c = cargo(u.cargo);
   $('#meBox').innerHTML = `${avatar(u.id)}<div style="min-width:0;flex:1"><div class="n">${esc(u.nome)}</div><div class="c">${esc(c ? c.nome : '')}</div></div><button class="btn ghost sm" data-act="sair" title="Sair">${ico('out')}</button>`;
   const bnItem = (id, nome, ic, n) => `<a data-act="tab" data-id="${id}" class="${ativo === id ? 'on' : ''}">${ico(ic)}${nome}${n ? `<span class="ct">${n}</span>` : ''}</a>`;
-  const outros = !['painel', 'nds', 'recebidas', 'tarefas'].includes(ativo) && ativo;
-  $('#bn').innerHTML = bnItem('painel', 'Painel', 'home') + bnItem('nds', 'NDs', 'doc') + bnItem('recebidas', 'Recebidas', 'in') + bnItem('tarefas', 'Tarefas', 'check', nt)
+  const base = [['painel', 'Painel', 'home'], ['nds', 'NDs', 'doc'], ['recebidas', 'Recebidas', 'in'], ['tarefas', 'Tarefas', 'check', nt]].filter(([id]) => pode(id));
+  const bnl = base.length ? base : [['status', 'Status', 'grid']].filter(([id]) => pode(id));
+  const outros = !bnl.some(x => x[0] === ativo) && ativo;
+  $('#bn').innerHTML = bnl.map(([id, nome, ic, n]) => bnItem(id, nome, ic, n)).join('')
     + `<a data-act="maisMenu" class="${outros ? 'on' : ''}">${ico('more')}Mais${np ? `<span class="ct">${np}</span>` : ''}</a>`;
 }
 
@@ -1120,11 +1130,15 @@ function vUsuarios() {
   let corpo = '';
   if (ui.admTab === 'cargos') {
     const cs = cargos();
-    corpo = `<div class="card"><div class="ch"><h2>Avisos por cargo</h2><span class="c">quem recebe cada notificação no celular</span></div>
+    const vê = (c, k) => !Array.isArray(c.abas) || c.abas.includes(k);
+    corpo = `<div class="card" style="margin-bottom:16px"><div class="ch"><h2>O que cada cargo vê</h2><span class="c">abas e funções do app</span></div>
+      <div class="tw"><table class="mx"><thead><tr><th>Parte do app</th>${cs.map(c => `<th><button data-act="editCargo" data-id="${c.id}" title="Renomear ou excluir" style="color:var(--ink2);font-weight:500">${esc(c.nome)}</button></th>`).join('')}</tr></thead>
+      <tbody>${PERMS.map(([k, t, sub]) => `<tr><td>${t}${sub ? `<small class="muted" style="display:block">${sub}</small>` : ''}</td>${cs.map(c => c.id === 'adm' ? `<td><input type="checkbox" class="tg" checked disabled title="O administrador vê tudo"></td>` : `<td><input type="checkbox" class="tg" data-aba="${c.id}|${k}" ${vê(c, k) ? 'checked' : ''}></td>`).join('')}</tr>`).join('')}</tbody></table></div></div>
+      <div class="card"><div class="ch"><h2>Avisos por cargo</h2><span class="c">quem recebe cada notificação no celular</span></div>
       <div class="tw"><table class="mx"><thead><tr><th>Aviso</th>${cs.map(c => `<th><button data-act="editCargo" data-id="${c.id}" title="Renomear ou excluir" style="color:var(--ink2);font-weight:500">${esc(c.nome)}</button></th>`).join('')}</tr></thead>
       <tbody>${AVISOS.map(([k, t]) => `<tr><td>${t}</td>${cs.map(c => `<td><input type="checkbox" class="tg" data-aviso="${c.id}|${k}" ${c.avisos && c.avisos[k] ? 'checked' : ''}></td>`).join('')}</tr>`).join('')}
       <tr><td class="muted">Pessoas no cargo</td>${cs.map(c => `<td class="muted num">${ativos().filter(u => u.cargo === c.id).length}</td>`).join('')}</tr></tbody></table></div></div>
-      <p class="muted" style="margin-top:10px;font-size:12.5px">Cada pessoa ativa os avisos no próprio celular, em Ajustes. Os horários dos resumos ficam em Ajustes › Prazos e avisos.</p>`;
+      <p class="muted" style="margin-top:10px;font-size:12.5px">Quem é administrador vê tudo, qualquer que seja o cargo. Cada pessoa ativa os avisos no próprio celular, em Ajustes. Os horários dos resumos ficam em Ajustes › Prazos e avisos.</p>`;
   } else if (ui.admTab === 'ativ') {
     const l = [...S.log].sort((a, b) => b.em.localeCompare(a.em)).slice(0, 300);
     corpo = `<div class="card"><div class="ch"><h2>Atividade recente</h2><span class="c">últimos ${l.length} registros</span></div>
@@ -1164,7 +1178,7 @@ function vAjustes() {
   const recebe = cg ? AVISOS.filter(([k]) => cg.avisos && cg.avisos[k]).map(([, t]) => t.replace(/^\S+/, w => w === 'ND' ? w : w.toLowerCase())) : [];
   return `<div class="ph"><div><h1>Ajustes</h1><p>Valem para toda a equipe, exceto as notificações, que são de cada aparelho.</p></div></div>
   <div class="grid2 eq">
-    <div class="stack">
+    ${pode('equipe') ? `    <div class="stack">
       <div class="card"><div class="ch"><h2>Etapas da ND</h2><div class="sp"></div><button class="btn sm" data-act="novaEtapa">${ico('plus')}Etapa</button></div>
         <div class="rows">${ord.map((e, i) => `<div class="r"><span style="cursor:pointer" data-act="editEtapa" data-id="${e.id}">${i + 1}. ${esc(e.nome)}<small>${PAPEIS.find(p => p.id === (e.papel || '')).nome}</small></span>
           <button class="mv" data-act="etMv" data-id="${e.id}|-1" ${i === 0 ? 'disabled' : ''} aria-label="Subir">↑</button><button class="mv" data-act="etMv" data-id="${e.id}|1" ${i === ord.length - 1 ? 'disabled' : ''} aria-label="Descer">↓</button></div>`).join('')}</div></div>
@@ -1185,6 +1199,7 @@ function vAjustes() {
       </div></div>
       <p class="muted" style="font-size:12.5px">Já considera os feriados nacionais, o estadual de 9 de julho e os municipais de Santo André (8 de abril, Paixão de Cristo e Corpus Christi).</p>
     </div>
+` : ''}
     <div class="stack">
       <div class="card"><div class="ch"><h2>Notificações neste aparelho</h2></div><div class="cb">
         ${estado ? `<div class="note">${estado}</div>` : ''}
@@ -1195,10 +1210,10 @@ function vAjustes() {
       <div class="card"><div class="ch"><h2>Sincronização</h2></div><div class="rows">
         <div class="r"><span>${SY && SY.erro ? `<span class="late">${esc(SY.erro)}</span>` : 'Conectado'}<small>${SY && SY.ult ? `última vez ${dmh(SY.ult)}` : 'ainda não sincronizou'}</small></span><button class="btn sm" data-act="syncAgora">Sincronizar</button></div>
       </div></div>
-      <div class="card"><div class="ch"><h2>Relatórios e backup</h2></div><div class="rows">
+      ${pode('dados') ? `      <div class="card"><div class="ch"><h2>Relatórios e backup</h2></div><div class="rows">
         <div class="r"><span>Planilha Excel<small>NDs emitidas, recebidas e tarefas</small></span><button class="btn sm" data-act="exportarXlsx">Exportar</button></div>
         <div class="r"><span>Backup em arquivo<small>${S.ultimoBackup ? `último neste aparelho em ${dmy(S.ultimoBackup)}` : 'cópia completa em JSON'}</small></span><button class="btn sm" data-act="exportar">Exportar</button></div>
-      </div></div>
+      </div></div>` : ''}
       <div class="card"><div class="ch"><h2>Sua conta</h2></div><div class="rows">
         <div class="r"><span style="display:flex;align-items:center;gap:10px">${avatar(u.id)}<span>${esc(u.nome)}<small>${esc(u.login)} · ${esc(cg ? cg.nome : '')}</small></span></span><button class="btn sm" data-act="sair">${ico('out')}Sair</button></div>
       </div></div>
@@ -1238,7 +1253,7 @@ function menuMais() {
   const it = (act, id, ic, t, x = '') => `<div class="r" data-act="${act}" data-id="${id}" style="cursor:pointer">${ico(ic)}<span>${t}</span>${x}</div>`;
   const np = souAdm() ? pendentes().length : 0;
   openSheet(`${cab('Mais')}<div class="lst">
-    ${it('tab', 'status', 'grid', 'Status')}${it('tab', 'obras', 'build', 'Obras')}${it('tab', 'ind', 'chart', 'Indicadores')}${it('abrirBusca', '', 'search', 'Buscar')}
+    ${[['status', 'grid', 'Status'], ['obras', 'build', 'Obras'], ['ind', 'chart', 'Indicadores']].filter(([k]) => pode(k)).map(([k, ic, t]) => it('tab', k, ic, t)).join('')}${pode('busca') ? it('abrirBusca', '', 'search', 'Buscar') : ''}
     ${souAdm() ? it('tab', 'usuarios', 'users', 'Usuários e cargos', np ? `<span class="pill warn"><i></i>${np}</span>` : '') : ''}${it('tab', 'ajustes', 'cog', 'Ajustes')}
   </div><div class="actions"><button class="btn" data-act="sair">${ico('out')}Sair</button></div>`);
 }
@@ -1980,7 +1995,7 @@ function vStatus() {
     ${filtrosAtivos() ? `<button class="btn ghost sm limpar" data-act="stLimpar">${ico('x')}Limpar filtros</button>` : ''}
   </div>`;
   const corpo = linhas.map(({ o, emps }) => {
-    const cab = `<tr class="grp"><th class="stk" scope="rowgroup"><button data-act="abrirObra" data-id="${o.id}"><b>${esc(obraNome(o))}</b><span>${esc(o.consorcio || '')}</span></button></th>${meses.map(m => `<td class="${m === atual ? 'cur' : ''}"></td>`).join('')}<td class="tot"></td></tr>`;
+    const cab = `<tr class="grp"><th class="stk" scope="rowgroup"><button ${pode('obras') ? `data-act="abrirObra" data-id="${o.id}"` : 'style="cursor:default"'}><b>${esc(obraNome(o))}</b><span>${esc(o.consorcio || '')}</span></button></th>${meses.map(m => `<td class="${m === atual ? 'cur' : ''}"></td>`).join('')}<td class="tot"></td></tr>`;
     return cab + emps.map(emp => {
       let soma = 0, temValor = false;
       const tds = meses.map(m => {
@@ -2135,13 +2150,13 @@ function formCelula(oid, emp, comp) {
   let html = `${cab(tit)}<div style="margin:-6px 0 16px;display:flex;gap:8px;flex-wrap:wrap;align-items:center">${pill(c.st)}${c.tipo === 'nd' ? `<span class="muted" style="font-size:12.5px">ND ${esc(c.obj.num)} · ${esc(etNome(c.obj.etapa))}</span>` : c.tipo === 'rec' ? `<span class="muted" style="font-size:12.5px">${c.obj.num ? 'ND ' + esc(c.obj.num) + ' · ' : ''}${esc(REC_ST[c.obj.st].nome)}</span>` : c.tipo === 'grade' ? `<span class="muted" style="font-size:12.5px">Registro manual</span>` : ''}</div>`;
   if (c.tipo === 'nd' || c.tipo === 'rec') {
     html += camposValor(c.obj) + `<p class="hint">A situação segue o andamento da ND. Para mudar, ${c.tipo === 'nd' ? 'avance as etapas dentro dela' : 'registre o próximo passo na ND recebida'}.</p>
-      <div class="actions"><button class="btn" data-act="${c.tipo === 'nd' ? 'abrirND' : 'abrirRec'}" data-id="${c.obj.id}">Abrir ND</button><button class="btn pri" data-act="salvarCel">Salvar</button></div>`;
+      <div class="actions">${pode(c.tipo === 'nd' ? 'nds' : 'recebidas') ? `<button class="btn" data-act="${c.tipo === 'nd' ? 'abrirND' : 'abrirRec'}" data-id="${c.obj.id}">Abrir ND</button>` : ''}<button class="btn pri" data-act="salvarCel">Salvar</button></div>`;
   } else {
     const g = c.tipo === 'grade' ? c.obj : null, st = g ? g.st : (emp === 'v' ? 'aguard' : 'env');
     html += `<div class="field"><span class="flabel">Situação</span><div class="seg" id="ceSt">${ORD_CEL.map(k => `<button type="button" class="${st === k ? 'on' : ''}" data-act="ceSt" data-id="${k}">${ST_CEL[k].curto}</button>`).join('')}</div></div>
       ${camposValor(g)}
       <div class="actions"><button class="btn pri" data-act="salvarCel">Salvar</button></div>
-      ${!g ? `<p class="hint" style="margin-top:12px">${emp === 'v' ? 'Para acompanhar etapas e checklist,' : 'Para acompanhar análise e revisões,'} <button class="lk" data-act="${emp === 'v' ? 'celCriarND' : 'celCriarRec'}">${emp === 'v' ? 'crie a ND no app' : 'registre a ND recebida'}</button>. O registro manual serve para meses antigos.</p>` : `<div style="margin-top:8px"><button class="btn danger full" data-act="excluirCel">Apagar registro</button></div>`}`;
+      ${!g && pode(emp === 'v' ? 'nds' : 'recebidas') ? `<p class="hint" style="margin-top:12px">${emp === 'v' ? 'Para acompanhar etapas e checklist,' : 'Para acompanhar análise e revisões,'} <button class="lk" data-act="${emp === 'v' ? 'celCriarND' : 'celCriarRec'}">${emp === 'v' ? 'crie a ND no app' : 'registre a ND recebida'}</button>. O registro manual serve para meses antigos.</p>` : !g ? '' : `<div style="margin-top:8px"><button class="btn danger full" data-act="excluirCel">Apagar registro</button></div>`}`;
   }
   html += c.ref ? `<h4>Arquivos</h4>${blocoArquivos(c.ref)}` : `<p class="hint" style="margin-top:16px">Salve a situação para poder anexar o PDF.</p>`;
   openSheet(html);
@@ -2788,9 +2803,16 @@ Object.assign(A, A2, {
   oRemEmp: id => { lerObra(); O.empresas = O.empresas.filter(e => e.id !== id); drawObra(); },
 });
 /* ---------- eventos ---------- */
+/* ações que dependem do que o cargo pode ver */
+const ACT_PERM = { abrirND: 'nds', novaND: 'nds', celCriarND: 'nds', abrirObra: 'obras', novaObra: 'obras', editObra: 'obras', abrirRec: 'recebidas', novaRec: 'recebidas', celCriarRec: 'recebidas',
+  abrirBusca: 'busca', novaNota: 'busca', exportarXlsx: 'dados', exportar: 'dados', novaEtapa: 'equipe', editEtapa: 'equipe', etMv: 'equipe', novaFolga: 'equipe', remFolga: 'equipe' };
+function permAcao(act, id) { const k = act === 'tab' ? (NAV.some(x => x[0] === id) ? id : null) : ACT_PERM[act]; return !k || pode(k); }
 document.addEventListener('click', e => {
   const el = e.target.closest('[data-act]'); if (!el || el.disabled) return;
-  const fn = A[el.dataset.act]; if (fn) { e.preventDefault(); e.stopPropagation(); fn(el.dataset.id, el); }
+  const fn = A[el.dataset.act]; if (!fn) return;
+  e.preventDefault(); e.stopPropagation();
+  if (logado() && !permAcao(el.dataset.act, el.dataset.id)) { toast('Seu cargo não tem acesso a esta parte'); return; }
+  fn(el.dataset.id, el);
 });
 document.addEventListener('submit', async e => {
   const f = e.target.dataset.form; if (!f) return;
@@ -2841,6 +2863,11 @@ document.addEventListener('change', async e => {
   if (t.dataset.sel === 'stObra') { ui.stObra = t.value; render(); return; }
   if (t.dataset.sel === 'stPrec') { PREC = t.value; try { localStorage.setItem('nds2.stPrec', PREC); } catch (e) {} render(); return; }
   if (t.dataset.redraw === 'nd') { lerND(); const o = obra(N.obra); N.num = proxNum(o); N.cats = o.cats.map(c => c.id); drawND(); return; }
+  if (t.dataset.aba) {
+    const [cid, k] = partes(t.dataset.aba), v = t.checked;
+    await admFaz(() => mudarDir(d => { const c = d.cargos.find(x => x.id === cid); const l = Array.isArray(c.abas) ? c.abas : PERMS.map(p => p[0]); c.abas = v ? [...new Set([...l, k])] : l.filter(x => x !== k); }));
+    return;
+  }
   if (t.dataset.aviso) {
     const [cid, k] = partes(t.dataset.aviso), v = t.checked;
     await admFaz(() => mudarDir(d => { const c = d.cargos.find(x => x.id === cid); c.avisos ??= {}; c.avisos[k] = v; }));
@@ -2869,7 +2896,7 @@ document.addEventListener('input', e => { if (e.target.id === 'bq') { ui.bq = e.
 document.addEventListener('keydown', e => {
   if (e.key === 'Escape' && $('.sheet.show')) { closeSheet(); return; }
   if (!logado() || $('#app').hidden) return;
-  if ((e.metaKey || e.ctrlKey) && (e.key === 'k' || e.key === 'K')) { e.preventDefault(); A.abrirBusca(); return; }
+  if ((e.metaKey || e.ctrlKey) && (e.key === 'k' || e.key === 'K')) { e.preventDefault(); if (pode('busca')) A.abrirBusca(); return; }
   if (e.key === 'Enter' && (e.metaKey || e.ctrlKey) && e.target.tagName === 'TEXTAREA') {
     const b = e.target.closest('.addnota')?.querySelector('[data-act=addNota]') || $('.sheet.show .btn.pri.full'); if (b) { e.preventDefault(); b.click(); }
     return;
@@ -2879,7 +2906,7 @@ document.addEventListener('keydown', e => {
   const digitando = /INPUT|TEXTAREA|SELECT/.test(e.target.tagName);
   if (digitando || e.metaKey || e.ctrlKey || e.altKey || $('.sheet.show')) return;
   if (e.key === 'n' || e.key === 'N') { e.preventDefault(); A.novaNota(); }
-  if (e.key === '/') { e.preventDefault(); A.abrirBusca(); }
+  if (e.key === '/') { e.preventDefault(); if (pode('busca')) A.abrirBusca(); }
 });
 document.addEventListener('visibilitychange', () => { if (!document.hidden && logado()) { if (marcarAcesso()) save(); sincronizar(); } });
 window.addEventListener('online', () => logado() && sincronizar());
@@ -2896,9 +2923,10 @@ window.addEventListener('online', () => logado() && sincronizar());
   }
   const q = new URLSearchParams(location.search), qnd = q.get('nd'), qrec = q.get('rec');
   if (qnd || qrec) history.replaceState(null, '', location.pathname);
-  if (qnd && logado() && nd(qnd)) ui.view = { t: 'nd', id: qnd };
+  if (qnd && logado() && nd(qnd) && pode('nds')) ui.view = { t: 'nd', id: qnd };
+  else if ((qnd || qrec) && logado() && pode('status')) ui.tab = 'status';
   render();
-  if (qrec && logado() && S.recs.some(r => r.id === qrec)) { ui.tab = 'recebidas'; render(); formRec(qrec); }
+  if (qrec && logado() && pode('recebidas') && S.recs.some(r => r.id === qrec)) { ui.tab = 'recebidas'; render(); formRec(qrec); }
   if (logado()) {
     sincronizar(); agendarFila(4000);
     if (pushOk() && Notification.permission === 'granted') inscrever(false).catch(() => {});
