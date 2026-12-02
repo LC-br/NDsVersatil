@@ -2,7 +2,7 @@
 /* =========================================================
    NDs · Versátil — versão 2 (multiusuário)
    ========================================================= */
-const VERSAO = '2.2';
+const VERSAO = '2.2.1';
 const KEY = 'nds2.dados', KEY_SYNC = 'nds2.sync', KEY_EU = 'nds2.eu', KEY_DIR = 'nds2.dirOk', KEY_PIN = 'nds2.admPub';
 const SALT = 'versatil-nds-v2', SALT_V1 = 'versatil-nds-v1';
 const SYNC_URL = 'https://caderno-sync.lc-br.workers.dev';
@@ -1916,11 +1916,24 @@ function anosStatus() {
   return [...a].sort((x, y) => y - x);
 }
 function presetAtivo() {
-  const { de, ate } = periodoStatus(), lim = limitesComp();
+  const { de, ate } = periodoStatus(), lim = limitesComp(), ano = compPadrao().slice(0, 4);
   if (de === addM(compPadrao(), -11) && ate === compPadrao()) return '12';
   if (de === lim.min && ate === lim.max) return 'tudo';
-  if (de.slice(5) === '01' && ate.slice(5) === '12' && de.slice(0, 4) === ate.slice(0, 4)) return de.slice(0, 4);
+  if (de === ano + '-01' && ate === ano + '-12') return 'ano';
   return '';
+}
+function anosFaixa() {
+  const l = limitesComp(), a0 = Math.min(+l.min.slice(0, 4), +compPadrao().slice(0, 4) - 1), a1 = Math.max(+l.max.slice(0, 4), +compPadrao().slice(0, 4) + 1), out = [];
+  for (let a = a0; a <= a1; a++) out.push(a);
+  return out;
+}
+const modoPer = () => ui.stModo || 'mes';
+function campoPeriodo(de, ate) {
+  const anos = anosFaixa();
+  const selAno = (sel, v) => `<select data-sel="${sel}" aria-label="Ano">${anos.map(a => `<option value="${a}" ${+v === a ? 'selected' : ''}>${a}</option>`).join('')}</select>`;
+  const selMes = (sel, v) => `<select data-sel="${sel}" aria-label="Mês">${MES_CURTO.map((m, i) => `<option value="${String(i + 1).padStart(2, '0')}" ${+v === i + 1 ? 'selected' : ''}>${m}</option>`).join('')}</select>`;
+  if (modoPer() === 'ano') return `<div class="per"><span>de</span>${selAno('stAnoDe', de.slice(0, 4))}<span>até</span>${selAno('stAnoAte', ate.slice(0, 4))}</div>`;
+  return `<div class="per"><span class="grp2">${selMes('stDeM', de.slice(5))}${selAno('stDeA', de.slice(0, 4))}</span><span>até</span><span class="grp2">${selMes('stAteM', ate.slice(5))}${selAno('stAteA', ate.slice(0, 4))}</span></div>`;
 }
 const filtrosAtivos = () => !!(ui.stObra || stSel().length || ui.stDe || ui.stAte);
 function descFiltros() {
@@ -1935,10 +1948,10 @@ function vStatus() {
   const meses = mesesStatus(), t = somaStatus(), atual = compPadrao(), linhas = linhasFiltradas(), { de, ate } = periodoStatus(), pa = presetAtivo();
   if (!linhasStatus().length) return `<div class="ph"><div><h1>Status</h1></div></div><div class="card"><div class="empty">Cadastre as obras para ver o status.</div></div>`;
   const legenda = ORD_CEL.map(k => `<span class="lg"><i class="sw ${k}"></i>${ST_CEL[k].nome}</span>`).join('');
-  const presets = [['12', '12 meses'], ...anosStatus().slice(0, 4).map(a => [String(a), String(a)]), ['tudo', 'Tudo']];
+  const presets = [['12', 'Últimos 12 meses'], ['ano', 'Este ano'], ['tudo', 'Tudo']];
   const filtros = `<div class="card stfil">
     <div class="fg"><label for="stObraSel">Obra</label><select id="stObraSel" data-sel="stObra"><option value="">Todas as obras</option>${obrasOrd().map(o => `<option value="${o.id}" ${ui.stObra === o.id ? 'selected' : ''}>${esc(obraNome(o))}${o.consorcio ? ' · ' + esc(o.consorcio) : ''}</option>`).join('')}</select></div>
-    <div class="fg"><label>Período</label><div class="per"><input type="month" data-sel="stDe" value="${de}" aria-label="De"><span>até</span><input type="month" data-sel="stAte" value="${ate}" aria-label="Até"></div>
+    <div class="fg"><label>Período <span class="seg mini modo">${[['mes', 'Por mês'], ['ano', 'Por ano']].map(([k, tx]) => `<button class="${modoPer() === k ? 'on' : ''}" data-act="stModo" data-id="${k}">${tx}</button>`).join('')}</span></label>${campoPeriodo(de, ate)}
       <div class="seg mini">${presets.map(([k, tx]) => `<button class="${pa === k ? 'on' : ''}" data-act="stPer" data-id="${k}">${tx}</button>`).join('')}</div></div>
     <div class="fg"><label>Situação <span class="muted" style="font-weight:400">(pode marcar várias)</span></label><div class="chips">${FILTRO_ST.map(([k, tx]) => `<button class="chip stc ${k} ${stSel().includes(k) ? 'on' : ''}" data-act="stSt" data-id="${k}"><i class="sw ${k}"></i>${tx}</button>`).join('')}</div></div>
     ${filtrosAtivos() ? `<button class="btn ghost sm limpar" data-act="stLimpar">${ico('x')}Limpar filtros</button>` : ''}
@@ -2189,11 +2202,16 @@ const A2 = {
   stPer: k => {
     if (k === '12') { ui.stDe = ''; ui.stAte = ''; }
     else if (k === 'tudo') { const l = limitesComp(); ui.stDe = l.min; ui.stAte = l.max; }
-    else { ui.stDe = k + '-01'; ui.stAte = k + '-12'; }
+    else if (k === 'ano') { const a = compPadrao().slice(0, 4); ui.stDe = a + '-01'; ui.stAte = a + '-12'; }
+    render();
+  },
+  stModo: k => {
+    ui.stModo = k;
+    if (k === 'ano') { const { de, ate } = periodoStatus(); ui.stDe = de.slice(0, 4) + '-01'; ui.stAte = ate.slice(0, 4) + '-12'; }
     render();
   },
   stSt: k => { const l = stSel(); ui.stSts = l.includes(k) ? l.filter(x => x !== k) : [...l, k]; render(); },
-  stLimpar: () => { ui.stObra = ''; ui.stSts = []; ui.stDe = ''; ui.stAte = ''; render(); },
+  stLimpar: () => { ui.stObra = ''; ui.stSts = []; ui.stDe = ''; ui.stAte = ''; ui.stModo = 'mes'; render(); },
   stExcel: () => exportarStatus(),
   cel: id => { const [oid, emp, comp] = partes(id); formCelula(oid, emp, comp); },
   ceSt: k => { document.querySelectorAll('#ceSt button').forEach(b => b.classList.toggle('on', b.dataset.id === k)); const p = $('#cePagaOk'); if (p) p.checked = k === 'paga'; },
@@ -2661,7 +2679,13 @@ document.addEventListener('change', async e => {
   if (t.id === 'ntTar') { $('#ntQuando').hidden = !t.checked; return; }
   if (t.id === 'qTar') { $('#qQuando').hidden = !t.checked; return; }
   if (t.dataset.sel === 'ndsObra') { ui.ndsObra = t.value; render(); return; }
-  if (t.dataset.sel === 'stDe' || t.dataset.sel === 'stAte') { if (!t.value) return; const { de, ate } = periodoStatus(); ui.stDe = t.dataset.sel === 'stDe' ? t.value : de; ui.stAte = t.dataset.sel === 'stAte' ? t.value : ate; render(); return; }
+  if (['stDeM', 'stDeA', 'stAteM', 'stAteA', 'stAnoDe', 'stAnoAte'].includes(t.dataset.sel)) {
+    let { de, ate } = periodoStatus(); const v = t.value, k = t.dataset.sel;
+    if (k === 'stDeM') de = de.slice(0, 4) + '-' + v; if (k === 'stDeA') de = v + de.slice(4);
+    if (k === 'stAteM') ate = ate.slice(0, 4) + '-' + v; if (k === 'stAteA') ate = v + ate.slice(4);
+    if (k === 'stAnoDe') de = v + '-01'; if (k === 'stAnoAte') ate = v + '-12';
+    ui.stDe = de; ui.stAte = ate; render(); return;
+  }
   if (t.dataset.sel === 'stObra') { ui.stObra = t.value; render(); return; }
   if (t.dataset.sel === 'stPrec') { PREC = t.value; try { localStorage.setItem('nds2.stPrec', PREC); } catch (e) {} render(); return; }
   if (t.dataset.redraw === 'nd') { lerND(); const o = obra(N.obra); N.num = proxNum(o); N.cats = o.cats.map(c => c.id); drawND(); return; }
