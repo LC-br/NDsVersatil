@@ -2,7 +2,7 @@
 /* =========================================================
    NDs · Versátil — versão 2 (multiusuário)
    ========================================================= */
-const VERSAO = '2.1';
+const VERSAO = '2.1.1';
 const KEY = 'nds2.dados', KEY_SYNC = 'nds2.sync', KEY_EU = 'nds2.eu', KEY_DIR = 'nds2.dirOk', KEY_PIN = 'nds2.admPub';
 const SALT = 'versatil-nds-v2', SALT_V1 = 'versatil-nds-v1';
 const SYNC_URL = 'https://caderno-sync.lc-br.workers.dev';
@@ -1833,6 +1833,14 @@ function lerValor(s) {
   if (s.includes(',')) s = s.replace(/\./g, '').replace(',', '.');
   const v = Number(s); return isFinite(v) ? Math.round(v * 100) / 100 : NaN;
 }
+const PRECISOES = [['exato', 'Exato'], ['inteiro', 'Sem centavos'], ['resumido', 'Resumido']];
+let PREC = (() => { try { return localStorage.getItem('nds2.stPrec') || 'exato'; } catch (e) { return 'exato'; } })();
+function valorCel(v) {
+  if (v == null || isNaN(v)) return '';
+  if (PREC === 'resumido') return compacto(v);
+  if (PREC === 'inteiro') return Math.round(v).toLocaleString('pt-BR');
+  return Number(v).toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+}
 const valorTxt = v => v == null ? '' : Number(v).toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const pagaTxt = p => p === true ? 'Paga' : p ? `Paga em ${dmy(p)}` : '';
 
@@ -1908,10 +1916,10 @@ function vStatus() {
     return cab + emps.map(emp => `<tr><th class="stk emp" scope="row">${esc(empNome(o, emp))}</th>${meses.map(m => {
       const c = celula(o.id, emp, m), na = c.ref ? anexosDe(c.ref).length : 0;
       const tit = c.st ? `${empNome(o, emp)} · ${mesCurto(m)} · ${ST_CEL[c.st].nome}${c.valor != null ? ' · ' + brl(c.valor) : ''}${na ? ` · ${plural(na, 'arquivo')}` : ''}` : `${empNome(o, emp)} · ${mesCurto(m)}`;
-      return `<td class="${m === atual ? 'cur' : ''}"><button class="cel ${c.st || 'nada'}" data-act="cel" data-id="${o.id}|${emp}|${m}" title="${esc(tit)}">${c.st ? (c.valor != null ? compacto(c.valor) : ST_CEL[c.st].curto) : ''}${na ? `<i class="clip"></i>` : ''}</button></td>`;
+      return `<td class="${m === atual ? 'cur' : ''}"><button class="cel ${c.st || 'nada'}" data-act="cel" data-id="${o.id}|${emp}|${m}" title="${esc(tit)}">${c.st ? (c.valor != null ? valorCel(c.valor) : ST_CEL[c.st].curto) : ''}${na ? `<i class="clip"></i>` : ''}</button></td>`;
     }).join('')}</tr>`).join('');
   }).join('');
-  return `<div class="ph"><div><h1>Status</h1><p>Valor e situação de cada ND por mês. Atualiza sozinho com o andamento das NDs.</p></div><div class="sp"></div><div class="acts">${per}</div></div>
+  return `<div class="ph"><div><h1>Status</h1><p>Valor e situação de cada ND por mês. Atualiza sozinho com o andamento das NDs.</p></div><div class="sp"></div><div class="acts"><select data-sel="stPrec" aria-label="Precisão dos valores" style="width:auto;height:32px">${PRECISOES.map(([k, t]) => `<option value="${k}" ${PREC === k ? 'selected' : ''}>Valores: ${t}</option>`).join('')}</select>${per}</div></div>
   <div class="kpis k3">
     <div class="kpi"><div class="l">A receber das consorciadas</div><div class="v num">${brl(t.receber)}</div><div class="h">${plural(t.nReceber, 'ND aprovada', 'NDs aprovadas')} da Versátil, não pagas</div></div>
     <div class="kpi"><div class="l">A pagar às consorciadas</div><div class="v num">${brl(t.pagar)}</div><div class="h">${plural(t.nPagar, 'ND aprovada', 'NDs aprovadas')} das consorciadas, não pagas</div></div>
@@ -1919,7 +1927,7 @@ function vStatus() {
   </div>
   <div class="card stcard">
     <div class="ch"><div class="legenda">${legenda}</div></div>
-    <div class="tw stw"><table class="stt"><thead><tr><th class="stk"></th>${meses.map(m => `<th class="${m === atual ? 'cur' : ''}">${mesCurto(m)}</th>`).join('')}</tr></thead><tbody>${corpo}</tbody></table></div>
+    <div class="tw stw"><table class="stt p-${PREC}"><thead><tr><th class="stk"></th>${meses.map(m => `<th class="${m === atual ? 'cur' : ''}">${mesCurto(m)}</th>`).join('')}</tr></thead><tbody>${corpo}</tbody></table></div>
   </div>
   <p class="muted" style="font-size:12.5px;margin-top:10px">Clique numa célula para ver o valor, marcar como paga e anexar o PDF. A linha da Versátil vem das NDs emitidas, e as das consorciadas, das NDs recebidas.</p>`;
 }
@@ -2536,6 +2544,7 @@ document.addEventListener('change', async e => {
   if (t.id === 'ntTar') { $('#ntQuando').hidden = !t.checked; return; }
   if (t.id === 'qTar') { $('#qQuando').hidden = !t.checked; return; }
   if (t.dataset.sel === 'ndsObra') { ui.ndsObra = t.value; render(); return; }
+  if (t.dataset.sel === 'stPrec') { PREC = t.value; try { localStorage.setItem('nds2.stPrec', PREC); } catch (e) {} render(); return; }
   if (t.dataset.redraw === 'nd') { lerND(); const o = obra(N.obra); N.num = proxNum(o); N.cats = o.cats.map(c => c.id); drawND(); return; }
   if (t.dataset.aviso) {
     const [cid, k] = partes(t.dataset.aviso), v = t.checked;
