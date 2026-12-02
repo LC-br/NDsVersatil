@@ -2,7 +2,7 @@
 /* =========================================================
    NDs · Versátil — versão 2 (multiusuário)
    ========================================================= */
-const VERSAO = '2.1.1';
+const VERSAO = '2.1.2';
 const KEY = 'nds2.dados', KEY_SYNC = 'nds2.sync', KEY_EU = 'nds2.eu', KEY_DIR = 'nds2.dirOk', KEY_PIN = 'nds2.admPub';
 const SALT = 'versatil-nds-v2', SALT_V1 = 'versatil-nds-v1';
 const SYNC_URL = 'https://caderno-sync.lc-br.workers.dev';
@@ -1878,7 +1878,7 @@ function celula(oid, emp, comp) {
   return { tipo: 'vazio', st: null, valor: null, ref: null };
 }
 const linhasStatus = () => obrasOrd().map(o => ({ o, emps: ['v', ...empresas(o).map(e => e.id)] }));
-function somaStatus() {
+function somaStatus(soObra) {
   const t = { receber: 0, nReceber: 0, pagar: 0, nPagar: 0, env: 0, aguard: 0 };
   const vistos = new Set();
   const conta = (emp, c) => {
@@ -1888,6 +1888,7 @@ function somaStatus() {
     if (c.st === 'aguard') t.aguard++;
   };
   for (const { o, emps } of linhasStatus()) {
+    if (soObra && o.id !== soObra) continue;
     const comps = new Set([compPadrao()]);
     for (const n of S.nds) if (n.obra === o.id) comps.add(n.comp);
     for (const r of S.recs) if (r.obra === o.id) comps.add(r.comp);
@@ -1907,7 +1908,8 @@ function anosStatus() {
 }
 function vStatus() {
   ui.stAno ??= null;
-  const meses = mesesStatus(), t = somaStatus(), atual = compPadrao(), linhas = linhasStatus();
+  if (ui.stObra && !obra(ui.stObra)) ui.stObra = '';
+  const meses = mesesStatus(), t = somaStatus(ui.stObra), atual = compPadrao(), linhas = linhasStatus();
   const legenda = ORD_CEL.map(k => `<span class="lg"><i class="sw ${k}"></i>${ST_CEL[k].nome}</span>`).join('');
   const per = `<div class="seg"><button class="${!ui.stAno ? 'on' : ''}" data-act="stAno" data-id="">12 meses</button>${anosStatus().map(a => `<button class="${ui.stAno === a ? 'on' : ''}" data-act="stAno" data-id="${a}">${a}</button>`).join('')}</div>`;
   if (!linhas.length) return `<div class="ph"><div><h1>Status</h1></div></div><div class="card"><div class="empty">Cadastre as obras para ver o status.</div></div>`;
@@ -1920,6 +1922,7 @@ function vStatus() {
     }).join('')}</tr>`).join('');
   }).join('');
   return `<div class="ph"><div><h1>Status</h1><p>Valor e situação de cada ND por mês. Atualiza sozinho com o andamento das NDs.</p></div><div class="sp"></div><div class="acts"><select data-sel="stPrec" aria-label="Precisão dos valores" style="width:auto;height:32px">${PRECISOES.map(([k, t]) => `<option value="${k}" ${PREC === k ? 'selected' : ''}>Valores: ${t}</option>`).join('')}</select>${per}</div></div>
+  <div class="kfil"><label for="stObraSel">Totais de</label><select id="stObraSel" data-sel="stObra" style="width:auto;height:30px"><option value="">Todas as obras</option>${obrasOrd().map(o => `<option value="${o.id}" ${ui.stObra === o.id ? 'selected' : ''}>${esc(obraNome(o))}${o.consorcio ? ' · ' + esc(o.consorcio) : ''}</option>`).join('')}</select></div>
   <div class="kpis k3">
     <div class="kpi"><div class="l">A receber das consorciadas</div><div class="v num">${brl(t.receber)}</div><div class="h">${plural(t.nReceber, 'ND aprovada', 'NDs aprovadas')} da Versátil, não pagas</div></div>
     <div class="kpi"><div class="l">A pagar às consorciadas</div><div class="v num">${brl(t.pagar)}</div><div class="h">${plural(t.nPagar, 'ND aprovada', 'NDs aprovadas')} das consorciadas, não pagas</div></div>
@@ -2544,6 +2547,7 @@ document.addEventListener('change', async e => {
   if (t.id === 'ntTar') { $('#ntQuando').hidden = !t.checked; return; }
   if (t.id === 'qTar') { $('#qQuando').hidden = !t.checked; return; }
   if (t.dataset.sel === 'ndsObra') { ui.ndsObra = t.value; render(); return; }
+  if (t.dataset.sel === 'stObra') { ui.stObra = t.value; render(); return; }
   if (t.dataset.sel === 'stPrec') { PREC = t.value; try { localStorage.setItem('nds2.stPrec', PREC); } catch (e) {} render(); return; }
   if (t.dataset.redraw === 'nd') { lerND(); const o = obra(N.obra); N.num = proxNum(o); N.cats = o.cats.map(c => c.id); drawND(); return; }
   if (t.dataset.aviso) {
