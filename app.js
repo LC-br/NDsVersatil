@@ -2,7 +2,7 @@
 /* =========================================================
    NDs · Versátil — versão 2 (multiusuário)
    ========================================================= */
-const VERSAO = '2.0';
+const VERSAO = '2.1';
 const KEY = 'nds2.dados', KEY_SYNC = 'nds2.sync', KEY_EU = 'nds2.eu', KEY_DIR = 'nds2.dirOk', KEY_PIN = 'nds2.admPub';
 const SALT = 'versatil-nds-v2', SALT_V1 = 'versatil-nds-v1';
 const SYNC_URL = 'https://caderno-sync.lc-br.workers.dev';
@@ -126,7 +126,7 @@ function uteisEntre(a, b) { let n = 0, d = a, g = 0; while (d < b && g++ < 800) 
    DADOS
    ========================================================= */
 let S;
-const COLS = ['obras', 'nds', 'recs', 'etapas', 'subs', 'prefs', 'sis', 'pedidos', 'acessos', 'log'];
+const COLS = ['obras', 'nds', 'recs', 'etapas', 'subs', 'prefs', 'sis', 'pedidos', 'acessos', 'log', 'grade', 'anexos'];
 function vazio() { return {}; }
 function load() {
   try { S = JSON.parse(localStorage.getItem(KEY)); } catch (e) { S = null; }
@@ -141,7 +141,10 @@ function normalizar() {
   if (!S.etapas.length) S.etapas = structuredClone(ETAPAS_PADRAO);
   if (!S.prefs.some(p => p.id === 'cfg')) S.prefs.push(structuredClone(CFG_PADRAO));
   for (const nd of S.nds) { nd.hist ??= []; nd.rodadas ??= []; nd.itens ??= []; nd.notas ??= []; for (const it of nd.itens) it.notas ??= []; }
-  for (const o of S.obras) { o.cats ??= []; o.contato ??= {}; }
+  for (const o of S.obras) {
+    o.cats ??= []; o.contato ??= {};
+    if (!o.empresas) o.empresas = String(o.consorciada || '').split(/\s*,\s*/).filter(Boolean).map(nome => ({ id: 'c-' + norm(nome).replace(/[^a-z0-9]+/g, ''), nome }));
+  }
 }
 function persistir() {
   try { localStorage.setItem(KEY, JSON.stringify(S)); }
@@ -633,7 +636,7 @@ function importarDados(d, substituir) {
    ========================================================= */
 const ui = { tab: 'painel', view: null, comp: null, filtro: 'todas', ndTab: 'check', ndsF: 'abertas', ndsObra: '', recF: 'abertas', admTab: 'usuarios', verFeitas: false, verFer: false, indPer: 6, bq: '' };
 const NAV = [
-  ['painel', 'Painel', 'home'], ['nds', 'NDs emitidas', 'doc'], ['recebidas', 'NDs recebidas', 'in'], ['obras', 'Obras', 'build'],
+  ['painel', 'Painel', 'home'], ['status', 'Status', 'grid'], ['nds', 'NDs emitidas', 'doc'], ['recebidas', 'NDs recebidas', 'in'], ['obras', 'Obras', 'build'],
   ['tarefas', 'Tarefas', 'check'], ['ind', 'Indicadores', 'chart'],
 ];
 const logado = () => !!(SY && EU);
@@ -655,7 +658,7 @@ function render() {
   else {
     ui.view = null;
     if (ui.tab === 'usuarios' && !souAdm()) ui.tab = 'painel';
-    html = ({ painel: vPainel, nds: vNDs, recebidas: vRecebidas, obras: vObras, tarefas: vTarefas, ind: vIndicadores, usuarios: vUsuarios, ajustes: vAjustes })[ui.tab]();
+    html = ({ painel: vPainel, status: vStatus, nds: vNDs, recebidas: vRecebidas, obras: vObras, tarefas: vTarefas, ind: vIndicadores, usuarios: vUsuarios, ajustes: vAjustes })[ui.tab]();
     crumb = `<b>${({ usuarios: 'Usuários e cargos', ajustes: 'Ajustes' })[ui.tab] || NAV.find(x => x[0] === ui.tab)[1]}</b>`;
   }
   $('#crumb').innerHTML = crumb;
@@ -806,10 +809,10 @@ function vNDs() {
   <div class="card">
     <div class="ch"><div class="seg">${[['abertas', 'Em andamento'], ['minhas', 'Minhas'], ['concl', 'Concluídas'], ['todas', 'Todas']].map(([k, t]) => `<button class="${ui.ndsF === k ? 'on' : ''}" data-act="ndsF" data-id="${k}">${t}</button>`).join('')}</div>
       <div class="sp"></div><select data-sel="ndsObra" style="width:auto;height:30px"><option value="">Todas as obras</option>${obrasOrd().map(o => `<option value="${o.id}" ${ui.ndsObra === o.id ? 'selected' : ''}>${esc(obraNome(o))}</option>`).join('')}</select></div>
-    ${l.length ? `<div class="tw"><table><thead><tr><th>Obra</th><th>ND</th><th>Competência</th><th>Etapa</th><th class="hide-m">Enviada</th><th class="hide-m">Correções</th><th class="hide-m">Checklist</th><th class="hide-m">Resp.</th></tr></thead>
+    ${l.length ? `<div class="tw"><table><thead><tr><th>Obra</th><th>ND</th><th>Competência</th><th>Etapa</th><th class="hide-m">Valor</th><th class="hide-m">Enviada</th><th class="hide-m">Correções</th><th class="hide-m">Checklist</th><th class="hide-m">Resp.</th></tr></thead>
     <tbody>${l.slice(0, lim).map(n => { const o = obra(n.obra), env = dataEnvio(n), corr = n.rodadas.filter(r => r.res === 'correcao').length;
       return `<tr class="cl" data-act="abrirND" data-id="${n.id}"><td class="ob"><b>${esc(obraNome(o))}</b><span>${esc(o ? o.consorcio || o.consorciada || '' : '')}</span></td><td class="mono">ND ${esc(n.num)}</td><td class="nw">${mesCurto(n.comp)}</td>
-      <td>${pillEt(n.etapa)}${flagsND(n)}</td><td class="hide-m nw muted">${env ? dm(env) : '—'}</td><td class="hide-m num">${corr || '—'}</td><td class="hide-m">${barraCheck(n)}</td><td class="hide-m">${avatar(respND(n))}</td></tr>`; }).join('')}</tbody></table></div>`
+      <td>${pillEt(n.etapa)}${n.paga ? ' <span class="pill stp paga"><i></i>Paga</span>' : ''}${flagsND(n)}</td><td class="hide-m num nw">${n.valor != null ? brl(n.valor) : '—'}</td><td class="hide-m nw muted">${env ? dm(env) : '—'}</td><td class="hide-m num">${corr || '—'}</td><td class="hide-m">${barraCheck(n)}</td><td class="hide-m">${avatar(respND(n))}</td></tr>`; }).join('')}</tbody></table></div>`
       : `<div class="empty">Nenhuma ND neste filtro.</div>`}
   </div>`;
 }
@@ -862,10 +865,13 @@ function vND(n) {
         <dl class="meta">
           <div><dt>Responsável</dt><dd style="display:flex;align-items:center;gap:6px">${avatar(respND(n), 'sm')}${esc(nomeU(respND(n)))}</dd></div>
           <div><dt>Prazo de envio</dt><dd class="num">${dmy(D)}</dd></div>
+          <div><dt>Valor</dt><dd class="num">${n.valor != null ? brl(n.valor) : '<span class="muted">—</span>'}</dd></div>
+          <div><dt>Pagamento</dt><dd>${n.paga ? `<span class="pill stp paga"><i></i>${pagaTxt(n.paga)}</span>` : '<span class="muted">Não paga</span>'}</dd></div>
           <div><dt>Consorciada</dt><dd>${esc(o.consorciada || '—')}</dd></div>
           <div><dt>Participação Versátil</dt><dd class="num">${o.pct ? esc(o.pct) + '%' : '—'}</dd></div>
           ${o.contato && (o.contato.nome || o.contato.email || o.contato.tel) ? `<div class="w"><dt>Contato</dt><dd>${esc(o.contato.nome || '')}${o.contato.email ? ` · <a href="mailto:${esc(o.contato.email)}">${esc(o.contato.email)}</a>` : ''}${o.contato.tel ? ` · <a href="tel:${esc(o.contato.tel.replace(/[^\d+]/g, ''))}">${esc(o.contato.tel)}</a>` : ''}</dd></div>` : ''}
         </dl></div>
+      <div class="card"><div class="ch"><h2>Arquivos</h2><span class="c">${anexosDe('nd:' + n.id).length || ''}</span></div><div class="cb">${blocoArquivos('nd:' + n.id)}</div></div>
       <div class="card"><div class="ch"><h2>Atividade</h2></div>
         ${logND.length ? `<div class="tl">${logND.map(x => `<div class="e"><i class="d"></i><div><b>${esc(primeiro(x.por))}</b> ${esc(x.txt)}<br><span>${dmh(x.em)}</span></div></div>`).join('')}</div>` : `<div class="empty">Nada registrado ainda.</div>`}</div>
     </div>
@@ -918,10 +924,10 @@ function vRecebidas() {
     ${l.length ? tabelaRecs(l.slice(0, 300)) : `<div class="empty">${S.recs.length ? 'Nada neste filtro.' : 'Nenhuma ND recebida registrada.'}</div>`}</div>`;
 }
 function tabelaRecs(l) {
-  return `<div class="tw"><table><thead><tr><th>Obra</th><th>ND</th><th>Competência</th><th>Situação</th><th class="hide-m">Recebida</th><th class="hide-m">Revisões</th><th class="hide-m">Última mudança</th></tr></thead>
+  return `<div class="tw"><table><thead><tr><th>Obra</th><th>ND</th><th>Competência</th><th>Situação</th><th class="hide-m">Valor</th><th class="hide-m">Recebida</th><th class="hide-m">Revisões</th><th class="hide-m">Última mudança</th></tr></thead>
   <tbody>${l.map(r => { const o = obra(r.obra), u = recUlt(r), p = recParada(r), rev = r.hist.filter(h => h.st === 'revisao').length;
-    return `<tr class="cl" data-act="abrirRec" data-id="${r.id}"><td class="ob"><b>${esc(obraNome(o))}</b><span>${esc(o ? o.consorciada || '' : '')}</span></td><td class="mono">${r.num ? 'ND ' + esc(r.num) : '—'}</td><td class="nw">${mesCurto(r.comp)}</td>
-    <td>${pillRec(r.st)}${p && p.dias ? `<div class="flag">Parada há ${plural(p.dias, 'dia útil', 'dias úteis')}</div>` : ''}</td><td class="hide-m muted nw">${dm(r.receb)}</td><td class="hide-m num">${rev || '—'}</td><td class="hide-m muted nw">${u ? dm(u.em) : '—'}${u && u.por ? ' · ' + esc(primeiro(u.por)) : ''}</td></tr>`; }).join('')}</tbody></table></div>`;
+    return `<tr class="cl" data-act="abrirRec" data-id="${r.id}"><td class="ob"><b>${esc(obraNome(o))}</b><span>${esc(o ? empNome(o, empRec(r)) : '')}</span></td><td class="mono">${r.num ? 'ND ' + esc(r.num) : '—'}</td><td class="nw">${mesCurto(r.comp)}</td>
+    <td>${pillRec(r.st)}${r.paga ? ' <span class="pill stp paga"><i></i>Paga</span>' : ''}${p && p.dias ? `<div class="flag">Parada há ${plural(p.dias, 'dia útil', 'dias úteis')}</div>` : ''}</td><td class="hide-m num nw">${r.valor != null ? brl(r.valor) : '—'}</td><td class="hide-m muted nw">${dm(r.receb)}</td><td class="hide-m num">${rev || '—'}</td><td class="hide-m muted nw">${u ? dm(u.em) : '—'}${u && u.por ? ' · ' + esc(primeiro(u.por)) : ''}</td></tr>`; }).join('')}</tbody></table></div>`;
 }
 
 /* ---------- Obras ---------- */
@@ -1116,6 +1122,7 @@ function vUsuarios() {
   } else if (ui.admTab === 'seg') {
     corpo = `<div style="max-width:820px">
       <div class="dz"><div style="flex:1"><h3>Trocar senha da equipe</h3><p>Cifra todos os dados de novo com uma senha nova e apaga a cópia da senha antiga. Quem foi removido perde o acesso de vez. Os demais entram com a senha nova.</p></div><button class="btn red" data-act="formTrocarSenha">${ico('key')}Trocar senha</button></div>
+      <div class="dz neu"><div style="flex:1"><h3>Histórico do Status</h3><p>Importa o arquivo gerado a partir da planilha de acompanhamento (valores e situação de cada mês). Pode importar de novo: o que já existe é atualizado.</p></div><button class="btn" data-act="importarStatusArq">Importar arquivo</button></div>
       <div class="dz neu"><div style="flex:1"><h3>Trazer dados da v1</h3><p>Copia obras, NDs, NDs recebidas e ajustes do app antigo, usando a senha de sincronização da v1. Também aceita um arquivo de backup.</p></div><button class="btn" data-act="formV1">Importar da v1</button></div>
       <div class="dz neu"><div style="flex:1"><h3>Senha de administrador</h3><p>Troque a senha que protege esta área.</p></div><button class="btn" data-act="formSenhaAdm">Trocar</button></div>
     </div>`;
@@ -1202,6 +1209,7 @@ function openSheet(html, onMount) {
 function closeSheet() {
   const b = $('.backdrop'), s = $('.sheet'); if (!s) return;
   b.classList.remove('show'); s.classList.remove('show');
+  REDRAW = null;
   setTimeout(() => { if (!$('.sheet.show')) $('#layer').innerHTML = ''; }, 230);
 }
 const val = id => ($('#' + id) || {}).value ?? '';
@@ -1219,7 +1227,7 @@ function menuMais() {
   const it = (act, id, ic, t, x = '') => `<div class="r" data-act="${act}" data-id="${id}" style="cursor:pointer">${ico(ic)}<span>${t}</span>${x}</div>`;
   const np = souAdm() ? pendentes().length : 0;
   openSheet(`${cab('Mais')}<div class="lst">
-    ${it('tab', 'obras', 'build', 'Obras')}${it('tab', 'ind', 'chart', 'Indicadores')}${it('abrirBusca', '', 'search', 'Buscar')}
+    ${it('tab', 'status', 'grid', 'Status')}${it('tab', 'obras', 'build', 'Obras')}${it('tab', 'ind', 'chart', 'Indicadores')}${it('abrirBusca', '', 'search', 'Buscar')}
     ${souAdm() ? it('tab', 'usuarios', 'users', 'Usuários e cargos', np ? `<span class="pill warn"><i></i>${np}</span>` : '') : ''}${it('tab', 'ajustes', 'cog', 'Ajustes')}
   </div><div class="actions"><button class="btn" data-act="sair">${ico('out')}Sair</button></div>`);
 }
@@ -1228,12 +1236,12 @@ function menuMais() {
 let O = null;
 function formObra(id) {
   const o = id ? obra(id) : null;
-  O = o ? structuredClone(o) : { id: uid(), num: '', consorcio: '', consorciada: '', pct: '', contato: {}, cats: [], prox: '', novo: true };
+  O = o ? structuredClone(o) : { id: uid(), num: '', consorcio: '', consorciada: '', empresas: [], pct: '', contato: {}, cats: [], prox: '', novo: true };
   drawObra();
 }
 function lerObra() {
   if (!$('#oNum')) return;
-  Object.assign(O, { num: val('oNum').trim(), consorcio: val('oCons').trim(), consorciada: val('oConsd').trim(), pct: val('oPct').trim(), prox: val('oProx').trim() });
+  Object.assign(O, { num: val('oNum').trim(), consorcio: val('oCons').trim(), pct: val('oPct').trim(), prox: val('oProx').trim() });
   O.contato = { nome: val('oCNome').trim(), email: val('oCEmail').trim(), tel: val('oCTel').trim() };
 }
 function drawObra() {
@@ -1242,7 +1250,10 @@ function drawObra() {
     <div class="two"><div class="field"><label for="oNum">Número da obra</label><input id="oNum" inputmode="numeric" value="${esc(O.num)}" placeholder="188"></div>
     <div class="field"><label for="oPct">% da Versátil</label><input id="oPct" inputmode="decimal" value="${esc(O.pct)}" placeholder="50"></div></div>
     <div class="field"><label for="oCons">Nome do consórcio</label><input id="oCons" value="${esc(O.consorcio)}"></div>
-    <div class="field"><label for="oConsd">Consorciada</label><input id="oConsd" value="${esc(O.consorciada)}"></div>
+    <div class="field"><span class="flabel">Consorciadas</span>
+      ${O.empresas.length ? `<div class="lst">${O.empresas.map(e => `<div class="r"><span>${esc(e.nome)}</span><button type="button" class="btn sm danger" data-act="oRemEmp" data-id="${e.id}">Remover</button></div>`).join('')}</div>` : ''}
+      <div style="display:flex;gap:8px"><input id="oEmp" placeholder="Ex.: Paulista"><button type="button" class="btn" data-act="oAddEmp">Adicionar</button></div>
+      <p class="hint" style="margin:6px 0 0">Cada consorciada vira uma linha na aba Status.</p></div>
     <div class="field"><label for="oCNome">Contato na consorciada</label><input id="oCNome" value="${esc(O.contato.nome || '')}" placeholder="Nome"></div>
     <div class="two"><div class="field"><label for="oCEmail">E-mail</label><input id="oCEmail" type="email" autocapitalize="off" value="${esc(O.contato.email || '')}"></div>
     <div class="field"><label for="oCTel">Telefone</label><input id="oCTel" type="tel" value="${esc(O.contato.tel || '')}"></div></div>
@@ -1256,13 +1267,14 @@ function drawObra() {
     <button class="btn pri full lg" data-act="salvarObra">Salvar</button>
     ${!O.novo ? `<div style="margin-top:8px"><button class="btn danger full" data-act="excluirObra">Excluir obra</button></div>` : ''}`, O.novo ? foco('oNum') : null);
 }
+function addEmpsObra() { val('oEmp').split(',').map(x => x.trim()).filter(Boolean).forEach(x => { if (!O.empresas.some(e => norm(e.nome) === norm(x))) { let id = empId(x); while (O.empresas.some(e => e.id === id)) id += 'x'; O.empresas.push({ id, nome: x }); } }); }
 function addCatsObra() { val('oCat').split(',').map(x => x.trim()).filter(Boolean).forEach(x => { if (!O.cats.some(c => norm(c.nome) === norm(x))) O.cats.push({ id: uid(), nome: x }); }); }
 
 /* ---------- ND ---------- */
 let N = null;
 function formND(oid, comp, ndId) {
   const n = ndId ? nd(ndId) : null;
-  if (n) N = { id: n.id, obra: n.obra, comp: n.comp, num: n.num, resp: respND(n), edit: true };
+  if (n) N = { id: n.id, obra: n.obra, comp: n.comp, num: n.num, resp: respND(n), valor: n.valor, paga: n.paga, edit: true };
   else {
     const o = obra(oid) || obrasOrd().find(x => !ndDe(x.id, comp || compPadrao())) || obrasOrd()[0];
     if (!o) { toast('Cadastre uma obra primeiro'); return; }
@@ -1270,7 +1282,10 @@ function formND(oid, comp, ndId) {
   }
   drawND();
 }
-function lerND() { if (!$('#dComp')) return; N.comp = val('dComp') || N.comp; N.num = val('dNum').trim(); N.resp = val('dResp') || N.resp; if ($('#dObra')) N.obra = val('dObra'); }
+function lerND() {
+  if (!$('#dComp')) return; N.comp = val('dComp') || N.comp; N.num = val('dNum').trim(); N.resp = val('dResp') || N.resp; if ($('#dObra')) N.obra = val('dObra');
+  N.valorTxt = val('dValor'); const pe = val('dPaga'); N.paga = $('#dPagaOk').checked || pe ? (pe || true) : null;
+}
 function drawND() {
   const o = obra(N.obra);
   openSheet(`${cab(N.edit ? 'Editar ND' : 'Nova ND')}
@@ -1278,6 +1293,9 @@ function drawND() {
     <div class="two"><div class="field"><label for="dComp">Competência</label><input id="dComp" type="month" value="${N.comp}"></div>
     <div class="field"><label for="dNum">Número da ND</label><input id="dNum" inputmode="numeric" value="${esc(N.num)}"></div></div>
     <div class="field"><label for="dResp">Responsável</label>${selUser('dResp', N.resp)}</div>
+    <div class="two"><div class="field"><label for="dValor">Valor (R$)</label><input id="dValor" inputmode="decimal" value="${esc(N.valorTxt ?? valorTxt(N.valor))}" placeholder="0,00"></div>
+    <div class="field"><label for="dPaga">Paga em</label><input id="dPaga" type="date" value="${typeof N.paga === 'string' ? N.paga : ''}"></div></div>
+    <label class="switch" style="margin:-6px 0 8px"><span>Paga pela consorciada</span><input type="checkbox" id="dPagaOk" ${N.paga ? 'checked' : ''}></label>
     ${!N.edit ? `<div class="field"><span class="flabel">Itens do checklist</span>
       ${o && o.cats.length ? `<div class="chips">${o.cats.map(c => `<button type="button" class="chip ${N.cats.includes(c.id) ? 'on' : ''}" data-act="dCat" data-id="${c.id}">${esc(c.nome)}</button>`).join('')}</div>
       <p class="hint" style="margin:8px 0 0">Desmarque o que não entra neste mês. Dá para adicionar itens avulsos depois.</p>` : `<p class="hint" style="margin:0">Esta obra não tem categorias. Você pode adicionar itens depois, dentro da ND.</p>`}</div>
@@ -1419,32 +1437,47 @@ function novaNota(arr, txt, tarefa, data, hora) {
 
 /* ---------- ND recebida ---------- */
 let RC = null;
-function formRec(id) {
+function formRec(id, pre) {
   const r = id ? S.recs.find(x => x.id === id) : null;
   if (r) RC = { id: r.id, existe: true };
   else {
-    const o = obrasOrd()[0]; if (!o) { toast('Cadastre uma obra primeiro'); return; }
-    RC = { id: uid(), existe: false, obra: o.id, comp: compPadrao(), num: '', receb: todayStr() };
+    const o = (pre && obra(pre.obra)) || obrasOrd()[0]; if (!o) { toast('Cadastre uma obra primeiro'); return; }
+    RC = { id: uid(), existe: false, obra: o.id, emp: (pre && pre.emp) || (empresas(o)[0] || {}).id || '', comp: (pre && pre.comp) || compPadrao(), num: '', receb: todayStr(), hist: [] };
   }
   drawRec();
 }
+function lerRec() {
+  if (!$('#rcObra')) return null;
+  const pe = val('rcPaga');
+  return { obra: val('rcObra'), comp: val('rcComp'), num: val('rcNum').trim(), receb: val('rcReceb'), emp: $('#rcEmp') ? val('rcEmp') : null,
+    valorTxt: val('rcValor'), paga: $('#rcPagaOk').checked || pe ? (pe || true) : null };
+}
 function drawRec() {
   const r = RC.existe ? S.recs.find(x => x.id === RC.id) : RC; if (!r) return;
+  REDRAW = drawRec;
+  const t = RC.tmp || {}, o = obra(t.obra || r.obra), emps = empresas(o);
+  const empAt = t.emp && emps.some(e => e.id === t.emp) ? t.emp : (r.obra === o.id && (r.emp || empRec(r))) || (emps[0] || {}).id;
+  const vTxt = t.valorTxt ?? valorTxt(r.valor), pg = 'paga' in t ? t.paga : r.paga;
   const prox = !RC.existe ? [] : ({ analise: ['revisao', 'aprovada'], revisao: ['analise'], aprovada: ['fin'], fin: [] })[r.st];
   const rot = { revisao: 'Pedi revisão', aprovada: 'Aprovei', analise: 'Recebi corrigida', fin: 'Enviei ao financeiro' };
   openSheet(`${cab(RC.existe ? 'ND recebida' : 'Registrar ND recebida')}
     ${RC.existe ? `<div style="margin:-6px 0 14px">${pillRec(r.st)}</div>` : ''}
-    <div class="field"><label for="rcObra">Obra</label><select id="rcObra">${obrasOrd().map(o => `<option value="${o.id}" ${o.id === r.obra ? 'selected' : ''}>${esc(obraNome(o))}${o.consorciada ? ' · ' + esc(o.consorciada) : ''}</option>`).join('')}</select></div>
-    <div class="two"><div class="field"><label for="rcComp">Competência</label><input id="rcComp" type="month" value="${r.comp}"></div>
-    <div class="field"><label for="rcNum">Número (opcional)</label><input id="rcNum" inputmode="numeric" value="${esc(r.num || '')}"></div></div>
-    <div class="field"><label for="rcReceb">Recebida em</label><input id="rcReceb" type="date" value="${r.receb || todayStr()}"></div>
+    <div class="field"><label for="rcObra">Obra</label><select id="rcObra" data-redraw="rec">${obrasOrd().map(x => `<option value="${x.id}" ${x.id === o.id ? 'selected' : ''}>${esc(obraNome(x))}${x.consorciada ? ' · ' + esc(x.consorciada) : ''}</option>`).join('')}</select></div>
+    <div class="two"><div class="field"><label for="rcComp">Competência</label><input id="rcComp" type="month" value="${t.comp || r.comp}"></div>
+    <div class="field"><label for="rcNum">Número (opcional)</label><input id="rcNum" inputmode="numeric" value="${esc(t.num ?? r.num ?? '')}"></div></div>
+    ${emps.length > 1 ? `<div class="field"><label for="rcEmp">Consorciada</label><select id="rcEmp">${emps.map(e => `<option value="${e.id}" ${e.id === empAt ? 'selected' : ''}>${esc(e.nome)}</option>`).join('')}</select></div>` : ''}
+    <div class="field"><label for="rcReceb">Recebida em</label><input id="rcReceb" type="date" value="${t.receb || r.receb || todayStr()}"></div>
+    <div class="two"><div class="field"><label for="rcValor">Valor (R$)</label><input id="rcValor" inputmode="decimal" value="${esc(vTxt)}" placeholder="0,00"></div>
+    <div class="field"><label for="rcPaga">Paga em</label><input id="rcPaga" type="date" value="${typeof pg === 'string' ? pg : ''}"></div></div>
+    <label class="switch" style="margin:-6px 0 8px"><span>Paga pela Versátil</span><input type="checkbox" id="rcPagaOk" ${pg ? 'checked' : ''}></label>
     ${RC.existe ? `<button class="btn full" data-act="salvarRec">Salvar dados</button>` : `<button class="btn pri full lg" data-act="salvarRec">Registrar</button>`}
     ${prox.length ? `<h4>Próximo passo</h4>
       <div class="two"><div class="field"><label for="rcData">Data</label><input id="rcData" type="date" value="${todayStr()}"></div><div></div></div>
       ${prox.includes('revisao') ? `<div class="field"><label for="rcObs">O que foi pedido para revisar (opcional)</label><textarea id="rcObs" style="min-height:60px"></textarea></div>` : ''}
       <div class="actions">${prox.map(st => `<button class="btn ${st === 'revisao' ? '' : 'pri'}" data-act="recPasso" data-id="${st}">${rot[st]}</button>`).join('')}</div>` : ''}
     ${RC.existe && r.hist.length ? `<h4>Histórico</h4><div class="lst">${[...r.hist].reverse().map(h => `<div class="r"><span>${h.st === 'analise' && h !== r.hist[0] ? 'Recebida corrigida' : esc(REC_ST[h.st].acao)}<small>${dmy(h.em)}${h.por ? ' · ' + esc(primeiro(h.por)) : ''}${h.obs ? ' · ' + esc(h.obs) : ''}</small></span>${h === recUlt(r) && r.hist.length > 1 ? `<button class="btn sm" data-act="recDesfazer" data-id="${h.id}">Desfazer</button>` : ''}</div>`).join('')}</div>` : ''}
-    ${RC.existe ? `<div style="margin-top:12px"><button class="btn danger full" data-act="excluirRec">Excluir</button></div>` : ''}`);
+    ${RC.existe ? `<h4>Arquivos</h4>${blocoArquivos('rec:' + r.id)}<div style="margin-top:12px"><button class="btn danger full" data-act="excluirRec">Excluir</button></div>` : ''}`);
+  delete RC.tmp;
 }
 
 /* ---------- folga extra ---------- */
@@ -1714,17 +1747,17 @@ function dadosExcel(de, ate) {
     const ult = n.rodadas.filter(r => r.res === 'correcao').map(r => r.pedido).filter(Boolean).join(' | ');
     return [o.num, o.consorcio, o.consorciada, n.num, mesCurto(n.comp), etNome(n.etapa), nomeU(respND(n)), dt(n.criada || (n.hist[0] || {}).em), { d: prazoData(n.comp) }, dt(env),
       env ? (env <= prazoData(n.comp) ? 'Sim' : 'Não') : '', n.rodadas.filter(r => r.res === 'correcao').length, dt(apr), dt(fim), env && fim ? uteisEntre(env, fim) : '',
-      `${n.itens.filter(i => i.st === 'lan' || i.st === 'na').length}/${n.itens.length}`, ult];
+      `${n.itens.filter(i => i.st === 'lan' || i.st === 'na').length}/${n.itens.length}`, ult, n.valor ?? '', ST_CEL[stND(n)].nome, typeof n.paga === 'string' ? { d: n.paga } : ''];
   });
   const rec = recs.map(r => {
     const o = obra(r.obra) || {}, apr = recEm(r, 'aprovada'), fin = recEm(r, 'fin');
     return [o.num, o.consorcio, o.consorciada, r.num, mesCurto(r.comp), REC_ST[r.st].nome, dt(r.receb), r.hist.filter(h => h.st === 'revisao').length, dt(apr), dt(fin),
-      r.receb && apr ? uteisEntre(r.receb, apr) : '', r.hist.filter(h => h.obs).map(h => h.obs).join(' | ')];
+      r.receb && apr ? uteisEntre(r.receb, apr) : '', r.hist.filter(h => h.obs).map(h => h.obs).join(' | '), empNome(o, empRec(r)), r.valor ?? '', ST_CEL[stRec(r)].nome, typeof r.paga === 'string' ? { d: r.paga } : ''];
   });
   const tar = todasTarefas().filter(x => x.n.comp >= de && x.n.comp <= ate).sort(ordTar).map(({ t, n, it }) => [obra(n.obra)?.num, n.num, mesCurto(n.comp), it ? it.nome : '', t.txt, t.por ? nomeU(t.por) : '', dt(t.data), t.feito ? 'Sim' : 'Não', dt(t.feitoEm)]);
   return [
-    { nome: 'NDs emitidas', cab: ['Obra', 'Consórcio', 'Consorciada', 'ND', 'Competência', 'Etapa atual', 'Responsável', 'Criada em', 'Prazo de envio', '1º envio à consorciada', 'Enviada no prazo', 'Correções', 'Aprovada em', 'Enviada ao financeiro', 'Dias úteis envio→financeiro', 'Checklist', 'Correções pedidas'], linhas: emit, larg: [8, 24, 24, 7, 11, 24, 18, 12, 13, 13, 10, 10, 12, 13, 12, 10, 50] },
-    { nome: 'NDs recebidas', cab: ['Obra', 'Consórcio', 'Consorciada', 'ND', 'Competência', 'Situação', 'Recebida em', 'Revisões', 'Aprovada em', 'Enviada ao financeiro', 'Dias úteis até aprovar', 'Revisões pedidas'], linhas: rec, larg: [8, 24, 24, 7, 11, 20, 12, 9, 12, 13, 12, 50] },
+    { nome: 'NDs emitidas', cab: ['Obra', 'Consórcio', 'Consorciada', 'ND', 'Competência', 'Etapa atual', 'Responsável', 'Criada em', 'Prazo de envio', '1º envio à consorciada', 'Enviada no prazo', 'Correções', 'Aprovada em', 'Enviada ao financeiro', 'Dias úteis envio→financeiro', 'Checklist', 'Correções pedidas', 'Valor (R$)', 'Status', 'Paga em'], linhas: emit, larg: [8, 24, 24, 7, 11, 24, 18, 12, 13, 13, 10, 10, 12, 13, 12, 10, 50, 15, 22, 12] },
+    { nome: 'NDs recebidas', cab: ['Obra', 'Consórcio', 'Consorciada', 'ND', 'Competência', 'Situação', 'Recebida em', 'Revisões', 'Aprovada em', 'Enviada ao financeiro', 'Dias úteis até aprovar', 'Revisões pedidas', 'Consorciada da ND', 'Valor (R$)', 'Status', 'Paga em'], linhas: rec, larg: [8, 24, 24, 7, 11, 20, 12, 9, 12, 13, 12, 50, 18, 15, 22, 12] },
     { nome: 'Tarefas', cab: ['Obra', 'ND', 'Competência', 'Item', 'Tarefa', 'Criada por', 'Data', 'Feita', 'Feita em'], linhas: tar, larg: [8, 7, 11, 18, 60, 16, 12, 7, 12] },
   ];
 }
@@ -1776,6 +1809,301 @@ function toastAcao(msg, label, fn) {
 function toast(msg) { const t = $('#toast'); t.classList.remove('acao'); ACAO = null; t.textContent = msg; t.classList.add('show'); clearTimeout(tT); tT = setTimeout(() => t.classList.remove('show'), 2400); }
 
 /* =========================================================
+   STATUS (grade de valores e situação por obra, empresa e mês)
+   ========================================================= */
+const ST_CEL = {
+  aguard: { nome: 'Aguardando envio', curto: 'Aguardando' },
+  env: { nome: 'Enviada, não aprovada', curto: 'Enviada' },
+  aprov: { nome: 'Aprovada, não paga', curto: 'Aprovada' },
+  paga: { nome: 'Aprovada e paga', curto: 'Paga' },
+};
+const ORD_CEL = ['aguard', 'env', 'aprov', 'paga'];
+const brl = v => (v == null || isNaN(v)) ? '—' : Number(v).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
+function compacto(v) {
+  if (v == null || isNaN(v)) return '';
+  const a = Math.abs(v);
+  if (a < 0.01) return '0';
+  if (a >= 1e6) return (v / 1e6).toLocaleString('pt-BR', { maximumFractionDigits: 2 }) + ' mi';
+  if (a >= 1e3) return (v / 1e3).toLocaleString('pt-BR', { maximumFractionDigits: a >= 1e5 ? 0 : 1 }) + ' mil';
+  return Math.round(v).toLocaleString('pt-BR');
+}
+function lerValor(s) {
+  s = String(s || '').replace(/R\$|\s/g, '');
+  if (!s) return null;
+  if (s.includes(',')) s = s.replace(/\./g, '').replace(',', '.');
+  const v = Number(s); return isFinite(v) ? Math.round(v * 100) / 100 : NaN;
+}
+const valorTxt = v => v == null ? '' : Number(v).toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const pagaTxt = p => p === true ? 'Paga' : p ? `Paga em ${dmy(p)}` : '';
+
+/* consorciadas de cada obra (uma obra pode ter várias) */
+const empId = nome => 'c-' + norm(nome).replace(/[^a-z0-9]+/g, '');
+const empresas = o => (o && o.empresas) || [];
+const empNome = (o, id) => id === 'v' ? 'Versátil' : ((empresas(o).find(e => e.id === id) || {}).nome || 'Consorciada');
+const empRec = r => r.emp || ((empresas(obra(r.obra))[0]) || {}).id || '';
+
+/* situação de cada ND, sempre calculada a partir do andamento dela */
+function stND(n) {
+  if (n.paga) return 'paga';
+  const p = papel(n.etapa);
+  if (p === 'fim') return 'aprov';
+  if (p === 'resposta' || p === 'correcao') return 'env';
+  const iR = etapas().findIndex(e => e.papel === 'resposta');
+  if (iR >= 0 && etIdx(n.etapa) > iR) return 'aprov';
+  return foiEnviada(n) ? 'env' : 'aguard';
+}
+const stRec = r => r.paga ? 'paga' : (r.st === 'aprovada' || r.st === 'fin') ? 'aprov' : 'env';
+const gradeId = (oid, emp, comp) => `${oid}~${emp}~${comp}`;
+const gradeDe = (oid, emp, comp) => S.grade.find(g => g.id === gradeId(oid, emp, comp));
+const recDe = (oid, emp, comp) => S.recs.find(r => r.obra === oid && r.comp === comp && empRec(r) === emp);
+function celula(oid, emp, comp) {
+  if (emp === 'v') {
+    const n = ndDe(oid, comp);
+    if (n) return { tipo: 'nd', obj: n, st: stND(n), valor: n.valor, ref: 'nd:' + n.id };
+  } else {
+    const r = recDe(oid, emp, comp);
+    if (r) return { tipo: 'rec', obj: r, st: stRec(r), valor: r.valor, ref: 'rec:' + r.id };
+  }
+  const g = gradeDe(oid, emp, comp);
+  if (g) return { tipo: 'grade', obj: g, st: g.st, valor: g.valor, ref: 'g:' + g.id };
+  if (emp === 'v' && comp === compPadrao()) return { tipo: 'vazio', st: 'aguard', valor: null, ref: null };
+  return { tipo: 'vazio', st: null, valor: null, ref: null };
+}
+const linhasStatus = () => obrasOrd().map(o => ({ o, emps: ['v', ...empresas(o).map(e => e.id)] }));
+function somaStatus() {
+  const t = { receber: 0, nReceber: 0, pagar: 0, nPagar: 0, env: 0, aguard: 0 };
+  const vistos = new Set();
+  const conta = (emp, c) => {
+    if (!c.st) return;
+    if (c.st === 'aprov') { if (emp === 'v') { t.receber += c.valor || 0; t.nReceber++; } else { t.pagar += c.valor || 0; t.nPagar++; } }
+    if (c.st === 'env') t.env++;
+    if (c.st === 'aguard') t.aguard++;
+  };
+  for (const { o, emps } of linhasStatus()) {
+    const comps = new Set([compPadrao()]);
+    for (const n of S.nds) if (n.obra === o.id) comps.add(n.comp);
+    for (const r of S.recs) if (r.obra === o.id) comps.add(r.comp);
+    for (const g of S.grade) if (g.obra === o.id) comps.add(g.comp);
+    for (const emp of emps) for (const comp of comps) { const k = o.id + emp + comp; if (vistos.has(k)) continue; vistos.add(k); conta(emp, celula(o.id, emp, comp)); }
+  }
+  return t;
+}
+function mesesStatus() {
+  if (ui.stAno) return Array.from({ length: 12 }, (_, i) => `${ui.stAno}-${pad(i + 1)}`);
+  const fim = compPadrao(); return Array.from({ length: 12 }, (_, i) => addM(fim, i - 11));
+}
+function anosStatus() {
+  const a = new Set([+compPadrao().slice(0, 4)]);
+  for (const x of [...S.nds, ...S.recs, ...S.grade]) if (x.comp) a.add(+x.comp.slice(0, 4));
+  return [...a].sort((x, y) => y - x);
+}
+function vStatus() {
+  ui.stAno ??= null;
+  const meses = mesesStatus(), t = somaStatus(), atual = compPadrao(), linhas = linhasStatus();
+  const legenda = ORD_CEL.map(k => `<span class="lg"><i class="sw ${k}"></i>${ST_CEL[k].nome}</span>`).join('');
+  const per = `<div class="seg"><button class="${!ui.stAno ? 'on' : ''}" data-act="stAno" data-id="">12 meses</button>${anosStatus().map(a => `<button class="${ui.stAno === a ? 'on' : ''}" data-act="stAno" data-id="${a}">${a}</button>`).join('')}</div>`;
+  if (!linhas.length) return `<div class="ph"><div><h1>Status</h1></div></div><div class="card"><div class="empty">Cadastre as obras para ver o status.</div></div>`;
+  const corpo = linhas.map(({ o, emps }) => {
+    const cab = `<tr class="grp"><th class="stk" scope="rowgroup"><button data-act="abrirObra" data-id="${o.id}"><b>${esc(obraNome(o))}</b><span>${esc(o.consorcio || '')}</span></button></th>${meses.map(m => `<td class="${m === atual ? 'cur' : ''}"></td>`).join('')}</tr>`;
+    return cab + emps.map(emp => `<tr><th class="stk emp" scope="row">${esc(empNome(o, emp))}</th>${meses.map(m => {
+      const c = celula(o.id, emp, m), na = c.ref ? anexosDe(c.ref).length : 0;
+      const tit = c.st ? `${empNome(o, emp)} · ${mesCurto(m)} · ${ST_CEL[c.st].nome}${c.valor != null ? ' · ' + brl(c.valor) : ''}${na ? ` · ${plural(na, 'arquivo')}` : ''}` : `${empNome(o, emp)} · ${mesCurto(m)}`;
+      return `<td class="${m === atual ? 'cur' : ''}"><button class="cel ${c.st || 'nada'}" data-act="cel" data-id="${o.id}|${emp}|${m}" title="${esc(tit)}">${c.st ? (c.valor != null ? compacto(c.valor) : ST_CEL[c.st].curto) : ''}${na ? `<i class="clip"></i>` : ''}</button></td>`;
+    }).join('')}</tr>`).join('');
+  }).join('');
+  return `<div class="ph"><div><h1>Status</h1><p>Valor e situação de cada ND por mês. Atualiza sozinho com o andamento das NDs.</p></div><div class="sp"></div><div class="acts">${per}</div></div>
+  <div class="kpis k3">
+    <div class="kpi"><div class="l">A receber das consorciadas</div><div class="v num">${brl(t.receber)}</div><div class="h">${plural(t.nReceber, 'ND aprovada', 'NDs aprovadas')} da Versátil, não pagas</div></div>
+    <div class="kpi"><div class="l">A pagar às consorciadas</div><div class="v num">${brl(t.pagar)}</div><div class="h">${plural(t.nPagar, 'ND aprovada', 'NDs aprovadas')} das consorciadas, não pagas</div></div>
+    <div class="kpi"><div class="l">Em andamento</div><div class="v num">${t.env + t.aguard}</div><div class="h">${t.env} aguardando aprovação · ${t.aguard} aguardando envio</div></div>
+  </div>
+  <div class="card stcard">
+    <div class="ch"><div class="legenda">${legenda}</div></div>
+    <div class="tw stw"><table class="stt"><thead><tr><th class="stk"></th>${meses.map(m => `<th class="${m === atual ? 'cur' : ''}">${mesCurto(m)}</th>`).join('')}</tr></thead><tbody>${corpo}</tbody></table></div>
+  </div>
+  <p class="muted" style="font-size:12.5px;margin-top:10px">Clique numa célula para ver o valor, marcar como paga e anexar o PDF. A linha da Versátil vem das NDs emitidas, e as das consorciadas, das NDs recebidas.</p>`;
+}
+
+/* ---------- folha da célula ---------- */
+let CEL = null, REDRAW = null;
+function formCelula(oid, emp, comp) {
+  CEL = { oid, emp, comp };
+  const o = obra(oid); if (!o) return;
+  const c = celula(oid, emp, comp);
+  REDRAW = () => formCelula(oid, emp, comp);
+  const tit = `${esc(obraNome(o))} · ${esc(empNome(o, emp))} · ${mesCurto(comp)}`;
+  const pill = st => st ? `<span class="pill stp ${st}"><i></i>${ST_CEL[st].nome}</span>` : `<span class="pill dim"><i></i>Sem ND</span>`;
+  const camposValor = obj => `<div class="two"><div class="field"><label for="ceValor">Valor (R$)</label><input id="ceValor" inputmode="decimal" value="${esc(valorTxt(obj && obj.valor))}" placeholder="0,00"></div>
+    <div class="field"><label for="cePaga">Paga em</label><input id="cePaga" type="date" value="${obj && typeof obj.paga === 'string' ? obj.paga : ''}"></div></div>
+    <label class="switch" style="margin-top:-6px"><span>Paga</span><input type="checkbox" id="cePagaOk" ${obj && obj.paga ? 'checked' : ''}></label>`;
+  let html = `${cab(tit)}<div style="margin:-6px 0 16px;display:flex;gap:8px;flex-wrap:wrap;align-items:center">${pill(c.st)}${c.tipo === 'nd' ? `<span class="muted" style="font-size:12.5px">ND ${esc(c.obj.num)} · ${esc(etNome(c.obj.etapa))}</span>` : c.tipo === 'rec' ? `<span class="muted" style="font-size:12.5px">${c.obj.num ? 'ND ' + esc(c.obj.num) + ' · ' : ''}${esc(REC_ST[c.obj.st].nome)}</span>` : c.tipo === 'grade' ? `<span class="muted" style="font-size:12.5px">Registro manual</span>` : ''}</div>`;
+  if (c.tipo === 'nd' || c.tipo === 'rec') {
+    html += camposValor(c.obj) + `<p class="hint">A situação segue o andamento da ND. Para mudar, ${c.tipo === 'nd' ? 'avance as etapas dentro dela' : 'registre o próximo passo na ND recebida'}.</p>
+      <div class="actions"><button class="btn" data-act="${c.tipo === 'nd' ? 'abrirND' : 'abrirRec'}" data-id="${c.obj.id}">Abrir ND</button><button class="btn pri" data-act="salvarCel">Salvar</button></div>`;
+  } else {
+    const g = c.tipo === 'grade' ? c.obj : null, st = g ? g.st : (emp === 'v' ? 'aguard' : 'env');
+    html += `<div class="field"><span class="flabel">Situação</span><div class="seg" id="ceSt">${ORD_CEL.map(k => `<button type="button" class="${st === k ? 'on' : ''}" data-act="ceSt" data-id="${k}">${ST_CEL[k].curto}</button>`).join('')}</div></div>
+      ${camposValor(g)}
+      <div class="actions"><button class="btn pri" data-act="salvarCel">Salvar</button></div>
+      ${!g ? `<p class="hint" style="margin-top:12px">${emp === 'v' ? 'Para acompanhar etapas e checklist,' : 'Para acompanhar análise e revisões,'} <button class="lk" data-act="${emp === 'v' ? 'celCriarND' : 'celCriarRec'}">${emp === 'v' ? 'crie a ND no app' : 'registre a ND recebida'}</button>. O registro manual serve para meses antigos.</p>` : `<div style="margin-top:8px"><button class="btn danger full" data-act="excluirCel">Apagar registro</button></div>`}`;
+  }
+  html += c.ref ? `<h4>Arquivos</h4>${blocoArquivos(c.ref)}` : `<p class="hint" style="margin-top:16px">Salve a situação para poder anexar o PDF.</p>`;
+  openSheet(html);
+}
+
+/* =========================================================
+   ARQUIVOS (PDF cifrado no aparelho, guardado em partes no servidor)
+   ========================================================= */
+const ARQ_MAX = 25 * 1024 * 1024, ARQ_PARTE = 5 * 1024 * 1024;
+const hexAl = n => [...crypto.getRandomValues(new Uint8Array(n))].map(b => b.toString(16).padStart(2, '0')).join('');
+const anexosDe = ref => S.anexos.filter(a => a.ref === ref).sort((a, b) => (a.em || '').localeCompare(b.em || ''));
+const tamTxt = b => b >= 1048576 ? (b / 1048576).toLocaleString('pt-BR', { maximumFractionDigits: 1 }) + ' MB' : Math.max(1, Math.round(b / 1024)) + ' KB';
+let ENVIANDO = null;
+function blocoArquivos(ref) {
+  const l = anexosDe(ref);
+  return `<div class="arqs">${l.map(a => `<div class="arq"><span class="ai">PDF</span><span class="an"><b>${esc(a.nome)}</b><small>${tamTxt(a.tam)} · ${esc(primeiro(a.por))} · ${dmh(a.em)}</small></span>
+      <button class="btn sm" data-act="abrirArq" data-id="${a.id}">Abrir</button><button class="btn sm ghost" data-act="remArq" data-id="${a.id}" aria-label="Remover">${ico('x')}</button></div>`).join('')}
+    ${ENVIANDO && ENVIANDO.ref === ref ? `<div class="arq"><span class="ai">…</span><span class="an"><b>${esc(ENVIANDO.nome)}</b><small>Enviando ${ENVIANDO.pct}%</small></span></div>` : ''}
+    <button class="btn full" data-act="anexar" data-id="${ref}" ${ENVIANDO ? 'disabled' : ''}>${ico('plus')}Anexar PDF</button></div>`;
+}
+async function subirArquivo(file, ref) {
+  if (!ref) return;
+  if (file.size > ARQ_MAX) { toast('Arquivo maior que 25 MB'); return; }
+  if (!/pdf$/i.test(file.type) && !/\.pdf$/i.test(file.name)) { toast('Escolha um arquivo PDF'); return; }
+  const buf = new Uint8Array(await file.arrayBuffer()), kRaw = crypto.getRandomValues(new Uint8Array(32));
+  const key = await crypto.subtle.importKey('raw', kRaw, 'AES-GCM', false, ['encrypt']);
+  const partes = [], total = Math.max(1, Math.ceil(buf.length / ARQ_PARTE));
+  ENVIANDO = { ref, nome: file.name, pct: 0 }; REDRAW && REDRAW(); if ($('.page')) render();
+  try {
+    for (let i = 0; i < total; i++) {
+      const iv = crypto.getRandomValues(new Uint8Array(12));
+      const ct = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, buf.subarray(i * ARQ_PARTE, (i + 1) * ARQ_PARTE)));
+      const p = { id: hexAl(16), tok: hexAl(32) };
+      const r = await api('PUT', { baseVer: 0, blob: 'p1.' + b64(junta(iv, ct)) }, p);
+      if (r.status !== 200) throw new Error('parte ' + r.status);
+      partes.push(p);
+      ENVIANDO.pct = Math.round((i + 1) / total * 100); REDRAW && REDRAW();
+    }
+    const a = { id: uid(), ref, nome: file.name, tam: buf.length, em: nowStr(), por: EU.uid, k: b64(kRaw), partes };
+    S.anexos.push(a);
+    const [tipo, rid] = ref.split(':');
+    reg(`anexou o arquivo ${file.name}`, tipo === 'nd' ? rid : undefined);
+    save(); toast('Arquivo anexado');
+  } catch (e) { console.error('anexo', e); toast('Não consegui enviar o arquivo. Tente de novo.'); }
+  finally { ENVIANDO = null; REDRAW && $('.sheet.show') && REDRAW(); render(); }
+}
+const CACHE_ARQ = new Map();
+async function baixarArquivo(a) {
+  if (CACHE_ARQ.has(a.id)) return CACHE_ARQ.get(a.id);
+  const key = await crypto.subtle.importKey('raw', unb64(a.k), 'AES-GCM', false, ['decrypt']);
+  const pedacos = [];
+  for (const p of a.partes) {
+    const g = await api('GET', null, p);
+    if (g.status !== 200) throw new Error('GET ' + g.status);
+    const bruto = unb64(g.j.blob.slice(3));
+    pedacos.push(new Uint8Array(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: bruto.slice(0, 12) }, key, bruto.slice(12))));
+  }
+  const blob = new Blob(pedacos, { type: 'application/pdf' });
+  CACHE_ARQ.set(a.id, blob); return blob;
+}
+async function abrirArquivo(id) {
+  const a = S.anexos.find(x => x.id === id); if (!a) return;
+  const janela = !ehIOS ? window.open('', '_blank') : null;
+  if (janela) janela.document.write('<p style="font:14px system-ui;padding:24px;color:#555">Abrindo o PDF…</p>');
+  toast('Abrindo…');
+  try {
+    const blob = await baixarArquivo(a);
+    const file = new File([blob], a.nome, { type: 'application/pdf' });
+    if (ehIOS && navigator.canShare && navigator.canShare({ files: [file] })) { try { await navigator.share({ files: [file] }); } catch (e) {} return; }
+    const url = URL.createObjectURL(blob);
+    if (janela) janela.location.href = url; else baixar(blob, a.nome);
+    setTimeout(() => URL.revokeObjectURL(url), 60000);
+  } catch (e) { if (janela) janela.close(); toast('Não consegui abrir o arquivo'); }
+}
+async function removerArquivo(id) {
+  const a = S.anexos.find(x => x.id === id); if (!a) return;
+  S.anexos = S.anexos.filter(x => x.id !== id); CACHE_ARQ.delete(id);
+  const [tipo, rid] = a.ref.split(':');
+  reg(`removeu o arquivo ${a.nome}`, tipo === 'nd' ? rid : undefined);
+  save(); render();
+  for (const p of a.partes) { try { const g = await api('GET', null, p); await api('PUT', { baseVer: g.status === 200 ? g.j.ver : 0, blob: 'p1.' }, p); } catch (e) {} }
+}
+/* quando a ND passa a existir no app, o registro manual daquele mês vira parte dela */
+function adotarGrade(oid, emp, comp, alvo, ref) {
+  const g = gradeDe(oid, emp, comp); if (!g) return;
+  if (alvo.valor == null && g.valor != null) alvo.valor = g.valor;
+  if (!alvo.paga && g.st === 'paga') alvo.paga = g.paga || true;
+  for (const a of S.anexos) if (a.ref === 'g:' + g.id) a.ref = ref;
+  S.grade = S.grade.filter(x => x.id !== g.id);
+}
+
+/* ---------- histórico vindo do Excel ---------- */
+const tituloEmp = t => String(t).trim().toLowerCase().split(/\s+/).map(w => w.length <= 2 ? w.toUpperCase() : w[0].toUpperCase() + w.slice(1)).join(' ');
+function importarStatus(d) {
+  let novos = 0, atualiz = 0, sem = 0;
+  const faltam = new Set();
+  for (const it of d.itens || []) {
+    const o = S.obras.find(x => String(x.num) === String(it.obra));
+    if (!o) { sem++; faltam.add(it.obra); continue; }
+    let emp = 'v';
+    if (norm(it.emp) !== 'versatil') {
+      o.empresas ??= [];
+      let e = o.empresas.find(x => norm(x.nome) === norm(it.emp));
+      if (!e) { e = { id: empId(it.emp), nome: tituloEmp(it.emp) }; o.empresas.push(e); o.consorciada = o.empresas.map(x => x.nome).join(', '); }
+      emp = e.id;
+    }
+    const alvo = emp === 'v' ? ndDe(o.id, it.comp) : recDe(o.id, emp, it.comp);
+    if (alvo) {
+      if (alvo.valor == null && it.valor != null) alvo.valor = it.valor;
+      if (it.st === 'paga' && !alvo.paga) alvo.paga = true;
+      atualiz++; continue;
+    }
+    const id = gradeId(o.id, emp, it.comp), g = S.grade.find(x => x.id === id);
+    if (g) { g.st = it.st; g.valor = it.valor; if (it.st === 'paga') g.paga ||= true; atualiz++; }
+    else { S.grade.push({ id, obra: o.id, emp, comp: it.comp, st: it.st, valor: it.valor, ...(it.st === 'paga' ? { paga: true } : {}) }); novos++; }
+  }
+  reg(`importou o histórico do Status (${novos + atualiz} meses)`);
+  save();
+  return { novos, atualiz, sem, faltam: [...faltam] };
+}
+
+/* ---------- ações da aba Status ---------- */
+const A2 = {
+  stAno: v => { ui.stAno = v ? +v : null; render(); },
+  cel: id => { const [oid, emp, comp] = partes(id); formCelula(oid, emp, comp); },
+  ceSt: k => { document.querySelectorAll('#ceSt button').forEach(b => b.classList.toggle('on', b.dataset.id === k)); const p = $('#cePagaOk'); if (p) p.checked = k === 'paga'; },
+  salvarCel: () => {
+    const { oid, emp, comp } = CEL, c = celula(oid, emp, comp), o = obra(oid);
+    const v = lerValor(val('ceValor')); if (Number.isNaN(v)) { toast('Valor inválido'); return; }
+    const pagaOk = $('#cePagaOk').checked, pagaEm = val('cePaga');
+    const paga = pagaOk || pagaEm ? (pagaEm || true) : null;
+    if (c.tipo === 'nd' || c.tipo === 'rec') {
+      const x = c.obj; x.valor = v; if (paga) x.paga = paga; else delete x.paga;
+      reg(`${obraNome(o)} · ${empNome(o, emp)} · ${mesCurto(comp)}: valor ${brl(v)}${paga ? ', paga' : ''}`, c.tipo === 'nd' ? x.id : undefined);
+    } else {
+      let st = ($('#ceSt .on') || {}).dataset?.id || 'env';
+      if (paga) st = 'paga'; else if (st === 'paga') st = 'aprov';
+      const id = gradeId(oid, emp, comp); let g = S.grade.find(x => x.id === id);
+      if (!g) { g = { id, obra: oid, emp, comp }; S.grade.push(g); }
+      g.st = st; g.valor = v; if (paga) g.paga = paga; else delete g.paga;
+      reg(`${obraNome(o)} · ${empNome(o, emp)} · ${mesCurto(comp)}: ${ST_CEL[st].nome.toLowerCase()}${v != null ? ' ' + brl(v) : ''}`);
+    }
+    save(); render(); REDRAW && REDRAW(); toast('Salvo');
+  },
+  excluirCel: () => confirmar('Apagar este registro manual? Os arquivos anexados a ele também saem.', 'Apagar', () => {
+    const { oid, emp, comp } = CEL, id = gradeId(oid, emp, comp);
+    for (const a of S.anexos.filter(x => x.ref === 'g:' + id)) removerArquivo(a.id);
+    S.grade = S.grade.filter(x => x.id !== id); save(); closeSheet(); render();
+  }),
+  celCriarND: () => { const { oid, comp } = CEL; formND(oid, comp); },
+  celCriarRec: () => { const { oid, emp, comp } = CEL; formRec(null, { obra: oid, emp, comp }); },
+  anexar: ref => { const f = $('#fileAnexo'); f.dataset.ref = ref; f.click(); },
+  abrirArq: id => abrirArquivo(id),
+  remArq: id => { const a = S.anexos.find(x => x.id === id); if (!a) return; const R = REDRAW; confirmar(`Remover o arquivo ${a.nome}?`, 'Remover', () => { removerArquivo(id); if (R) { REDRAW = R; R(); } else closeSheet(); }); },
+  importarStatusArq: () => $('#fileStatus').click(),
+};
+
+/* =========================================================
    AÇÕES
    ========================================================= */
 const partes = id => String(id).split('|');
@@ -1816,10 +2144,10 @@ const A = {
   oRemCat: id => { lerObra(); O.cats = O.cats.filter(c => c.id !== id); drawObra(); },
   oCatMv: id => { lerObra(); const i = O.cats.findIndex(c => c.id === id); if (i > 0) [O.cats[i - 1], O.cats[i]] = [O.cats[i], O.cats[i - 1]]; drawObra(); },
   salvarObra: () => {
-    lerObra(); addCatsObra();
+    lerObra(); addCatsObra(); addEmpsObra();
     if (!O.num) { toast('Informe o número da obra'); return; }
     if (S.obras.some(o => o.id !== O.id && String(o.num) === String(O.num))) { toast(`Já existe a obra ${O.num}`); return; }
-    const { novo, ...d } = O; d.prox = d.prox ? +d.prox : '';
+    const { novo, ...d } = O; d.prox = d.prox ? +d.prox : ''; d.consorciada = d.empresas.map(e => e.nome).join(', ');
     const i = S.obras.findIndex(o => o.id === d.id);
     if (i >= 0) S.obras[i] = { ...S.obras[i], ...d }; else S.obras.push(d);
     reg(`${novo ? 'cadastrou' : 'editou'} a obra ${d.num}`);
@@ -1844,13 +2172,16 @@ const A = {
     if (!N.num) { toast('Informe o número da ND'); return; }
     const dup = S.nds.find(n => n.obra === N.obra && n.comp === N.comp && n.id !== N.id);
     if (dup) { toast(`Já existe a ND ${dup.num} desta obra em ${mesCurto(N.comp)}`); return; }
-    const o = obra(N.obra);
+    const o = obra(N.obra), valor = lerValor(N.valorTxt);
+    if (Number.isNaN(valor)) { toast('Valor inválido'); return; }
     if (N.edit) {
       const n = nd(N.id), mud = [];
       if (n.comp !== N.comp) mud.push(`competência para ${mesCurto(N.comp)}`);
       if (String(n.num) !== String(N.num)) mud.push(`número para ${N.num}`);
       if (respND(n) !== N.resp) mud.push(`responsável para ${nomeU(N.resp)}`);
-      n.comp = N.comp; n.num = N.num; n.resp = N.resp;
+      if ((n.valor ?? null) !== valor) mud.push(`valor para ${brl(valor)}`);
+      if (!!n.paga !== !!N.paga) mud.push(N.paga ? 'como paga' : 'como não paga');
+      n.comp = N.comp; n.num = N.num; n.resp = N.resp; n.valor = valor; if (N.paga) n.paga = N.paga; else delete n.paga;
       if (mud.length) reg(`alterou ${mud.join(', ')}`, n.id);
       save(); closeSheet(); render(); toast('ND atualizada'); return;
     }
@@ -1858,6 +2189,8 @@ const A = {
     const n = { id: uid(), obra: N.obra, comp: N.comp, num: N.num, etapa: e0.id, criada: agora, resp: N.resp, por: EU.uid,
       hist: [{ id: uid(), etapa: e0.id, em: agora, por: EU.uid }], rodadas: [], notas: [],
       itens: o.cats.filter(c => N.cats.includes(c.id)).map(c => ({ id: uid(), cat: c.id, nome: c.nome, st: 'pend', notas: [] })) };
+    if (valor != null) n.valor = valor; if (N.paga) n.paga = N.paga;
+    adotarGrade(n.obra, 'v', n.comp, n, 'nd:' + n.id);
     S.nds.push(n);
     if (+N.num >= (+o.prox || 0)) o.prox = +N.num + 1;
     reg('criou a ND', n.id);
@@ -1992,16 +2325,23 @@ const A = {
   novaRec: () => formRec(null),
   abrirRec: id => { if (!S.recs.some(r => r.id === id)) return; formRec(id); },
   salvarRec: () => {
-    const d = { obra: val('rcObra'), comp: val('rcComp'), num: val('rcNum').trim(), receb: val('rcReceb') };
+    const f = lerRec(), valor = lerValor(f.valorTxt);
+    const o = obra(f.obra), emp = f.emp || (empresas(o)[0] || {}).id || '';
+    const d = { obra: f.obra, comp: f.comp, num: f.num, receb: f.receb, emp };
     if (!/^\d{4}-\d{2}$/.test(d.comp)) { toast('Escolha a competência'); return; }
     if (!d.receb) { toast('Informe a data de recebimento'); return; }
-    const o = obra(d.obra);
+    if (Number.isNaN(valor)) { toast('Valor inválido'); return; }
+    if (S.recs.some(x => x.id !== RC.id && x.obra === d.obra && x.comp === d.comp && empRec(x) === emp)) { toast(`Já existe ND recebida de ${empNome(o, emp)} em ${mesCurto(d.comp)}`); return; }
     if (RC.existe) {
-      const r = S.recs.find(x => x.id === RC.id); Object.assign(r, d); if (r.hist[0] && r.hist[0].st === 'analise') r.hist[0].em = d.receb;
+      const r = S.recs.find(x => x.id === RC.id); Object.assign(r, d); r.valor = valor; if (f.paga) r.paga = f.paga; else delete r.paga;
+      if (r.hist[0] && r.hist[0].st === 'analise') r.hist[0].em = d.receb;
       reg(`editou a ND recebida da ${obraNome(o)}${d.num ? ' (ND ' + d.num + ')' : ''}`);
       save(); render(); drawRec(); toast('Dados salvos'); return;
     }
-    S.recs.push({ id: RC.id, ...d, st: 'analise', por: EU.uid, hist: [{ id: uid(), st: 'analise', em: d.receb, por: EU.uid }] });
+    const nova = { id: RC.id, ...d, st: 'analise', por: EU.uid, hist: [{ id: uid(), st: 'analise', em: d.receb, por: EU.uid }] };
+    if (valor != null) nova.valor = valor; if (f.paga) nova.paga = f.paga;
+    adotarGrade(d.obra, emp, d.comp, nova, 'rec:' + nova.id);
+    S.recs.push(nova);
     reg(`registrou ND recebida da ${obraNome(o)}${d.num ? ' (ND ' + d.num + ')' : ''}`);
     RC.existe = true; save(); render(); drawRec(); toast('ND recebida registrada');
   },
@@ -2148,6 +2488,10 @@ const A = {
   },
 };
 
+Object.assign(A, A2, {
+  oAddEmp: () => { lerObra(); addEmpsObra(); drawObra(); setTimeout(() => $('#oEmp')?.focus(), 50); },
+  oRemEmp: id => { lerObra(); O.empresas = O.empresas.filter(e => e.id !== id); drawObra(); },
+});
 /* ---------- eventos ---------- */
 document.addEventListener('click', e => {
   const el = e.target.closest('[data-act]'); if (!el || el.disabled) return;
@@ -2181,6 +2525,13 @@ document.addEventListener('submit', async e => {
 document.addEventListener('change', async e => {
   const t = e.target;
   if (t.id === 'fileImp' && t.files[0]) { importarArquivo(t.files[0]); t.value = ''; return; }
+  if (t.id === 'fileAnexo' && t.files[0]) { const f = t.files[0], ref = t.dataset.ref; t.value = ''; subirArquivo(f, ref); return; }
+  if (t.id === 'fileStatus' && t.files[0]) {
+    const rd = new FileReader(), file = t.files[0]; t.value = '';
+    rd.onload = () => { try { const d = JSON.parse(rd.result); if (d.tipo !== 'nds-status') throw 0; const r = importarStatus(d); render(); toast(`Histórico importado: ${r.novos + r.atualiz} meses${r.sem ? ` (${r.sem} de obras não cadastradas: ${r.faltam.join(', ')})` : ''}`); } catch (e) { toast('Este arquivo não é o histórico do Status'); } };
+    rd.readAsText(file); return;
+  }
+  if (t.dataset.redraw === 'rec') { RC.tmp = lerRec(); RC.tmp.emp = null; drawRec(); return; }
   if (t.dataset.tg) { const d = $('#nData-' + t.dataset.tg); if (d) { d.hidden = !t.checked; if (t.checked && !d.value) d.value = todayStr(); } return; }
   if (t.id === 'ntTar') { $('#ntQuando').hidden = !t.checked; return; }
   if (t.id === 'qTar') { $('#qQuando').hidden = !t.checked; return; }
@@ -2220,6 +2571,7 @@ document.addEventListener('keydown', e => {
     return;
   }
   if (e.key === 'Enter' && e.target.id === 'oCat') { e.preventDefault(); A.oAddCat(); return; }
+  if (e.key === 'Enter' && e.target.id === 'oEmp') { e.preventDefault(); A.oAddEmp(); return; }
   const digitando = /INPUT|TEXTAREA|SELECT/.test(e.target.tagName);
   if (digitando || e.metaKey || e.ctrlKey || e.altKey || $('.sheet.show')) return;
   if (e.key === 'n' || e.key === 'N') { e.preventDefault(); A.novaNota(); }
