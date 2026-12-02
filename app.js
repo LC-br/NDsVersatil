@@ -2,7 +2,7 @@
 /* =========================================================
    NDs · Versátil — versão 2 (multiusuário)
    ========================================================= */
-const VERSAO = '2.2.3';
+const VERSAO = '2.3';
 const KEY = 'nds2.dados', KEY_SYNC = 'nds2.sync', KEY_EU = 'nds2.eu', KEY_DIR = 'nds2.dirOk', KEY_PIN = 'nds2.admPub';
 const SALT = 'versatil-nds-v2', SALT_V1 = 'versatil-nds-v1';
 const SYNC_URL = 'https://caderno-sync.lc-br.workers.dev';
@@ -2147,6 +2147,7 @@ async function subirArquivo(file, ref) {
   if (file.size > ARQ_MAX) { toast('Arquivo maior que 25 MB'); return; }
   if (!/pdf$/i.test(file.type) && !/\.pdf$/i.test(file.name)) { toast('Escolha um arquivo PDF'); return; }
   const buf = new Uint8Array(await file.arrayBuffer()), kRaw = crypto.getRandomValues(new Uint8Array(32));
+  const anteriores = anexosDe(ref).map(x => x.id); let novo = null;
   const key = await crypto.subtle.importKey('raw', kRaw, 'AES-GCM', false, ['encrypt']);
   const partes = [], total = Math.max(1, Math.ceil(buf.length / ARQ_PARTE));
   ENVIANDO = { ref, nome: file.name, pct: 0 }; REDRAW && REDRAW(); if ($('.page')) render();
@@ -2165,8 +2166,79 @@ async function subirArquivo(file, ref) {
     const [tipo, rid] = ref.split(':');
     reg(`anexou o arquivo ${file.name}`, tipo === 'nd' ? rid : undefined);
     save(); toast('Arquivo anexado');
+    novo = a;
   } catch (e) { console.error('anexo', e); toast('Não consegui enviar o arquivo. Tente de novo.'); }
   finally { ENVIANDO = null; REDRAW && $('.sheet.show') && REDRAW(); render(); }
+  if (novo) sugerirValor(novo, buf, anteriores);
+}
+
+/* ---------- leitura do PDF da ND (valor, competência, obra) ---------- */
+const PDFJS = 'https://cdn.jsdelivr.net/npm/pdfjs-dist@4.10.38/build/';
+let _pdfjs = null;
+async function carregarPdfjs() {
+  if (!_pdfjs) { const lib = await import(PDFJS + 'pdf.min.mjs'); lib.GlobalWorkerOptions.workerSrc = PDFJS + 'pdf.worker.min.mjs'; _pdfjs = lib; }
+  return _pdfjs;
+}
+const semAcento = t => t.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toUpperCase();
+async function lerPdfND(buf, nome) {
+  const lib = await carregarPdfjs(), doc = await lib.getDocument({ data: buf.slice() }).promise, pags = [];
+  for (let p = 1; p <= Math.min(doc.numPages, 5); p++) pags.push((await (await doc.getPage(p)).getTextContent()).items.map(i => i.str).join(' '));
+  const tudo = pags.join(' ').replace(/\s+/g, ' '), T = semAcento(tudo), r = { valor: null, conf: false, comp: null, obra: null, num: null };
+  const i = T.search(/DEBITAMOS A IMPORTANCIA/);
+  if (i >= 0) {
+    const m = tudo.slice(i, i + 500).match(/R\$\s*(\d{1,3}(?:\.\d{3})*,\d{2})/);
+    if (m) { r.valor = lerValor(m[1]); r.conf = tudo.split(m[1]).length > 2; }
+  }
+  const mm = T.match(/NOTA DE DEBITO\s+(JANEIRO|FEVEREIRO|MARCO|ABRIL|MAIO|JUNHO|JULHO|AGOSTO|SETEMBRO|OUTUBRO|NOVEMBRO|DEZEMBRO)\s*\/\s*(\d{4})/);
+  if (mm) r.comp = `${mm[2]}-${pad(MESES.map(semAcento).indexOf(mm[1]) + 1)}`;
+  else { const pp = T.replace(/(\d)\s+(?=[\d\/])/g, '$1').replace(/\/\s+/g, '/').match(/PERIODO:?\s*\d{2}\/(\d{2})\/(\d{4})/); if (pp) r.comp = `${pp[2]}-${pp[1]}`; }
+  const ob = T.match(/OBRA:\s*(\d{2,4})(?![\d.,])/); if (ob) r.obra = ob[1];
+  const nd = semAcento(nome || '').match(/\bND[\s_-]*(\d{1,4})\b/); if (nd) r.num = nd[1];
+  return r;
+}
+function alvoDoRef(ref) {
+  const [tipo, id] = ref.split(':');
+  const x = tipo === 'nd' ? S.nds.find(n => n.id === id) : tipo === 'rec' ? S.recs.find(n => n.id === id) : S.grade.find(g => g.id === id);
+  if (!x) return null;
+  return { x, oid: x.obra, emp: tipo === 'nd' ? 'v' : x.emp, comp: x.comp };
+}
+let SUG = null;
+async function sugerirValor(a, buf, anteriores) {
+  let L; try { L = await lerPdfND(buf, a.nome); } catch (e) { console.warn('leitura do PDF', e); if (anteriores.length) L = { valor: null }; else return; }
+  const al = alvoDoRef(a.ref); if (!al) return;
+  if (L.valor != null) { a.lido = { valor: L.valor, comp: L.comp, obra: L.obra }; save(); }
+  const atual = al.x.valor ?? null, o = obra(al.oid);
+  if (!anteriores.length && (L.valor == null || L.valor === atual)) { if (L.valor != null) toast('O valor do PDF confere com a Status'); return; }
+  SUG = { aid: a.id, ref: a.ref, valor: L.valor, ant: anteriores, volta: REDRAW };
+  REDRAW = null;
+  const avisos = [];
+  if (L.comp && L.comp !== al.comp) avisos.push(`O PDF é de ${mesCurto(L.comp)}, mas foi anexado em ${mesCurto(al.comp)}.`);
+  if (L.obra && o && String(o.num) !== L.obra) avisos.push(`O PDF é da Obra ${L.obra}, mas foi anexado na ${obraNome(o)}.`);
+  if (L.valor != null && !L.conf) avisos.push('O total apareceu só uma vez no PDF. Confira antes de usar.');
+  const antNomes = anteriores.map(id => (S.anexos.find(x => x.id === id) || {}).nome).filter(Boolean);
+  openSheet(`${cab('Conferir o PDF')}
+    <p class="muted" style="margin:-6px 0 14px">${esc(obraNome(o))} · ${esc(empNome(o, al.emp))} · ${mesCurto(al.comp)}</p>
+    ${L.valor != null ? `<div class="lido"><div><small>Valor total lido no PDF</small><b class="num">${brl(L.valor)}</b></div><div><small>Valor atual na Status</small><b class="num ${atual == null ? 'muted' : ''}">${atual == null ? 'sem valor' : brl(atual)}</b></div></div>
+      <p class="hint">${esc(a.nome)}${L.comp ? ` · competência ${mesCurto(L.comp)}` : ''}${L.obra ? ` · Obra ${esc(L.obra)}` : ''}</p>`
+      : `<p style="margin-bottom:12px">Não encontrei o valor total neste PDF. O valor da Status não muda.</p>`}
+    ${avisos.map(t => `<div class="aviso">${esc(t)}</div>`).join('')}
+    ${antNomes.length ? `<label class="switch" style="margin-top:6px"><span>Substituir o PDF anterior<small class="muted" style="display:block;font-weight:400">${esc(antNomes.join(', '))} será apagado. Use quando este for a versão corrigida.</small></span><input type="checkbox" id="sgTroca" checked></label>` : ''}
+    <div class="actions">${L.valor != null && L.valor !== atual
+      ? `<button class="btn" data-act="sgOk" data-id="0">Manter ${atual == null ? 'sem valor' : 'o valor atual'}</button><button class="btn pri" data-act="sgOk" data-id="1">Usar ${brl(L.valor)}</button>`
+      : `<button class="btn pri" data-act="sgOk" data-id="0">Concluir</button>`}</div>`);
+}
+function aplicarSugestao(usar) {
+  if (!SUG) return closeSheet();
+  const s = SUG, al = alvoDoRef(s.ref), troca = $('#sgTroca') ? $('#sgTroca').checked : false; SUG = null;
+  if (usar && al && s.valor != null) {
+    al.x.valor = s.valor; const o = obra(al.oid);
+    reg(`${obraNome(o)} · ${empNome(o, al.emp)} · ${mesCurto(al.comp)}: valor ${brl(s.valor)} lido do PDF`, s.ref.startsWith('nd:') ? s.ref.slice(3) : undefined);
+  }
+  save();
+  if (troca) for (const id of s.ant) removerArquivo(id);
+  toast(usar ? 'Valor atualizado pelo PDF' : troca ? 'PDF substituído' : 'Pronto');
+  if (s.volta && $('.sheet.show')) { REDRAW = s.volta; s.volta(); } else closeSheet();
+  render();
 }
 const CACHE_ARQ = new Map();
 async function baixarArquivo(a) {
@@ -2299,6 +2371,7 @@ const A2 = {
   abrirArq: id => abrirArquivo(id),
   baixArq: id => salvarArquivo(id),
   baixTodos: () => baixarTodosPdfs(),
+  sgOk: k => aplicarSugestao(k === '1'),
   remArq: id => { const a = S.anexos.find(x => x.id === id); if (!a) return; const R = REDRAW; confirmar(`Remover o arquivo ${a.nome}?`, 'Remover', () => { removerArquivo(id); if (R) { REDRAW = R; R(); } else closeSheet(); }); },
   importarStatusArq: () => $('#fileStatus').click(),
 };
