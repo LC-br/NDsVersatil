@@ -1,0 +1,2253 @@
+'use strict';
+/* =========================================================
+   NDs · Versátil — versão 2 (multiusuário)
+   ========================================================= */
+const VERSAO = '2.0';
+const KEY = 'nds2.dados', KEY_SYNC = 'nds2.sync', KEY_EU = 'nds2.eu', KEY_DIR = 'nds2.dirOk', KEY_PIN = 'nds2.admPub';
+const SALT = 'versatil-nds-v2', SALT_V1 = 'versatil-nds-v1';
+const SYNC_URL = 'https://caderno-sync.lc-br.workers.dev';
+const ADM_PUB = ''; // chave pública do administrador fixada no código (opcional, reforça a verificação)
+
+const ETAPAS_PADRAO = [
+  { id: 'e1', nome: 'Aguardando RDO', papel: '', ord: 1 },
+  { id: 'e2', nome: 'Coletando documentos', papel: '', ord: 2 },
+  { id: 'e3', nome: 'Em elaboração', papel: '', ord: 3 },
+  { id: 'e4', nome: 'Enviada à consorciada', papel: 'resposta', ord: 4 },
+  { id: 'e5', nome: 'Correção solicitada', papel: 'correcao', ord: 5 },
+  { id: 'e6', nome: 'Aprovada pela consorciada', papel: '', ord: 6 },
+  { id: 'e7', nome: 'Enviada ao financeiro', papel: 'fim', ord: 7 },
+];
+const PAPEIS = [
+  { id: '', nome: 'Normal' },
+  { id: 'resposta', nome: 'Aguardando consorciada' },
+  { id: 'correcao', nome: 'Correção' },
+  { id: 'fim', nome: 'Concluída' },
+];
+const CFG_PADRAO = {
+  id: 'cfg', prazoDia: 15, avisoDias: 5, respDias: 3, docDias: 3, recDias: 3,
+  diarioHora: '17:00', semDia: 5, semHora: '15:00', alertaHora: '09:00', carnaval: true, extras: [],
+};
+const ST = [
+  { id: 'pend', nome: 'Pendente', cls: '' },
+  { id: 'sol', nome: 'Solicitado', cls: 'warn' },
+  { id: 'rec', nome: 'Recebido', cls: 'info' },
+  { id: 'lan', nome: 'Lançado', cls: 'ok' },
+  { id: 'na', nome: 'Não se aplica', cls: 'dim' },
+];
+const ST_COR = { lan: 'var(--ok)', rec: 'var(--info)', sol: 'var(--warn)', na: 'var(--mute)' };
+const REC_ST = {
+  analise: { nome: 'Em análise', acao: 'Recebida', cls: 'info' },
+  revisao: { nome: 'Revisão pedida', acao: 'Revisão pedida', cls: 'warn' },
+  aprovada: { nome: 'Aprovada', acao: 'Aprovada', cls: 'ok' },
+  fin: { nome: 'Enviada ao financeiro', acao: 'Enviada ao financeiro', cls: 'dim' },
+};
+const AVISOS = [
+  ['prazo', 'Prazo de envio chegando'],
+  ['resp', 'Consorciada sem resposta'],
+  ['doc', 'Documento solicitado e não recebido'],
+  ['rec', 'ND recebida parada'],
+  ['tarefa', 'Tarefas com data'],
+  ['fin', 'ND enviada ao financeiro'],
+  ['diario', 'Resumo diário'],
+  ['semanal', 'Resumo semanal'],
+];
+const todosAvisos = v => Object.fromEntries(AVISOS.map(([k]) => [k, v]));
+const MESES = ['janeiro','fevereiro','março','abril','maio','junho','julho','agosto','setembro','outubro','novembro','dezembro'];
+const MES_CURTO = ['jan','fev','mar','abr','mai','jun','jul','ago','set','out','nov','dez'];
+const SEMANA = ['domingo','segunda','terça','quarta','quinta','sexta','sábado'];
+
+/* =========================================================
+   UTILITÁRIOS
+   ========================================================= */
+const $ = s => document.querySelector(s);
+const pad = n => String(n).padStart(2, '0');
+const norm = t => String(t || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c]));
+const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
+function nowStr() { const d = new Date(); return `${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`; }
+const todayStr = () => nowStr().slice(0, 10);
+const ymNow = () => nowStr().slice(0, 7);
+function addM(ym, n) { let [y, m] = ym.split('-').map(Number); m += n; y += Math.floor((m - 1) / 12); m = ((m - 1) % 12 + 12) % 12 + 1; return `${y}-${pad(m)}`; }
+function addD(ds, n) { const [y, m, d] = ds.split('-').map(Number); const t = new Date(y, m - 1, d + n); return `${t.getFullYear()}-${pad(t.getMonth()+1)}-${pad(t.getDate())}`; }
+function dim(ym) { const [y, m] = ym.split('-').map(Number); return new Date(y, m, 0).getDate(); }
+const dateIn = (ym, day) => `${ym}-${pad(Math.min(day, dim(ym)))}`;
+const nomeMes = ym => `${MESES[+ym.slice(5, 7) - 1]} de ${ym.slice(0, 4)}`;
+const mesAno = ym => `${MESES[+ym.slice(5, 7) - 1]} ${ym.slice(0, 4)}`;
+const mesCurto = ym => `${MES_CURTO[+ym.slice(5, 7) - 1]}/${ym.slice(2, 4)}`;
+const dm = ds => ds ? `${ds.slice(8, 10)}/${ds.slice(5, 7)}` : '';
+const dmy = ds => ds ? `${ds.slice(8, 10)}/${ds.slice(5, 7)}/${ds.slice(0, 4)}` : '';
+const dmh = ts => ts ? `${dm(ts)}${ts.length > 10 ? ' · ' + ts.slice(11, 16) : ''}` : '';
+const dow = ds => { const [y, m, d] = ds.split('-').map(Number); return new Date(y, m - 1, d).getDay(); };
+const diasEntre = (a, b) => Math.round((Date.UTC(...b.split('-').map((x, i) => i === 1 ? x - 1 : +x)) - Date.UTC(...a.split('-').map((x, i) => i === 1 ? x - 1 : +x))) / 864e5);
+const plural = (n, s, p) => `${n} ${n === 1 ? s : (p || s + 's')}`;
+function quando(ds) {
+  const h = todayStr();
+  if (ds === h) return 'hoje';
+  if (ds === addD(h, 1)) return 'amanhã';
+  if (ds === addD(h, -1)) return 'ontem';
+  return `${SEMANA[dow(ds)].slice(0, 3)}, ${dm(ds)}`;
+}
+function relativo(ts) {
+  if (!ts) return '—';
+  const d = ts.slice(0, 10), h = todayStr();
+  if (d === h) return `hoje, ${ts.slice(11, 16)}`;
+  if (d === addD(h, -1)) return `ontem, ${ts.slice(11, 16)}`;
+  return dmy(d);
+}
+const ico = (n, cls = '') => `<svg class="ic ${cls}"><use href="#i-${n}"/></svg>`;
+const iniciais = nome => String(nome || '?').trim().split(/\s+/).filter(Boolean).map((p, i, a) => (i === 0 || i === a.length - 1) ? p[0] : '').join('').slice(0, 2).toUpperCase() || '?';
+
+/* ---------- feriados e dias úteis (Santo André) ---------- */
+function pascoa(y) {
+  const a = y % 19, b = Math.floor(y / 100), c = y % 100, d = Math.floor(b / 4), e = b % 4, f = Math.floor((b + 8) / 25), g = Math.floor((b - f + 1) / 3);
+  const h = (19 * a + b - d - g + 15) % 30, i = Math.floor(c / 4), k = c % 4, l = (32 + 2 * e + 2 * i - h - k) % 7, m = Math.floor((a + 11 * h + 22 * l) / 451);
+  const mes = Math.floor((h + l - 7 * m + 114) / 31), dia = ((h + l - 7 * m + 114) % 31) + 1;
+  return `${y}-${pad(mes)}-${pad(dia)}`;
+}
+const FIXOS = [['01-01', 'Confraternização Universal'], ['04-08', 'Aniversário de Santo André'], ['04-21', 'Tiradentes'], ['05-01', 'Dia do Trabalho'],
+  ['07-09', 'Revolução Constitucionalista'], ['09-07', 'Independência'], ['10-12', 'Nossa Senhora Aparecida'], ['11-02', 'Finados'],
+  ['11-15', 'Proclamação da República'], ['11-20', 'Consciência Negra'], ['12-25', 'Natal']];
+let _fer = { k: '', m: null };
+function feriados(y) {
+  const c = cfg(), k = y + '|' + c.carnaval + '|' + JSON.stringify(c.extras);
+  if (_fer.k === k) return _fer.m;
+  const m = new Map(FIXOS.map(([d, n]) => [`${y}-${d}`, n])), p = pascoa(y);
+  m.set(addD(p, -2), 'Paixão de Cristo'); m.set(addD(p, 60), 'Corpus Christi');
+  if (c.carnaval) { m.set(addD(p, -48), 'Carnaval'); m.set(addD(p, -47), 'Carnaval'); }
+  for (const x of c.extras || []) if (x.data && x.data.startsWith(y + '-')) m.set(x.data, x.nome || 'Folga');
+  _fer = { k, m }; return m;
+}
+const feriado = ds => feriados(+ds.slice(0, 4)).get(ds);
+const util = ds => { const w = dow(ds); return w !== 0 && w !== 6 && !feriado(ds); };
+function addUteis(ds, n) { let d = ds, c = 0, g = 0; while (c < n && g++ < 400) { d = addD(d, 1); if (util(d)) c++; } return d; }
+function uteisEntre(a, b) { let n = 0, d = a, g = 0; while (d < b && g++ < 800) { d = addD(d, 1); if (util(d)) n++; } return n; }
+
+/* =========================================================
+   DADOS
+   ========================================================= */
+let S;
+const COLS = ['obras', 'nds', 'recs', 'etapas', 'subs', 'prefs', 'sis', 'pedidos', 'acessos', 'log'];
+function vazio() { return {}; }
+function load() {
+  try { S = JSON.parse(localStorage.getItem(KEY)); } catch (e) { S = null; }
+  normalizar(); tirarFoto();
+}
+function normalizar() {
+  if (!S || typeof S !== 'object') S = vazio();
+  S.v = 2;
+  S.del ??= {};
+  for (const c of COLS) S[c] ??= [];
+  for (const r of S.recs) r.hist ??= [];
+  if (!S.etapas.length) S.etapas = structuredClone(ETAPAS_PADRAO);
+  if (!S.prefs.some(p => p.id === 'cfg')) S.prefs.push(structuredClone(CFG_PADRAO));
+  for (const nd of S.nds) { nd.hist ??= []; nd.rodadas ??= []; nd.itens ??= []; nd.notas ??= []; for (const it of nd.itens) it.notas ??= []; }
+  for (const o of S.obras) { o.cats ??= []; o.contato ??= {}; }
+}
+function persistir() {
+  try { localStorage.setItem(KEY, JSON.stringify(S)); }
+  catch (e) { toast('Não consegui salvar neste aparelho'); }
+}
+function save() { carimbar(); podarLog(); persistir(); agendarSync(); agendarFila(1500); }
+
+/* ---------- carimbos de alteração (a sincronização usa para saber o que é mais novo) ---------- */
+function itensSync(st) {
+  const out = [];
+  for (const c of COLS) for (const it of st[c] || []) out.push([c + ':' + it.id, it]);
+  return out;
+}
+const semU = o => { const { u, ...r } = o; return JSON.stringify(r); };
+let SNAP = new Map();
+function tirarFoto() { SNAP = new Map(itensSync(S).map(([k, o]) => [k, semU(o)])); }
+function carimbar() {
+  const agora = Date.now(), vistos = new Set();
+  for (const [k, o] of itensSync(S)) { vistos.add(k); if (SNAP.get(k) !== semU(o)) o.u = agora; if (S.del[k] && S.del[k] <= (o.u || 0)) delete S.del[k]; }
+  for (const k of SNAP.keys()) if (!vistos.has(k)) S.del[k] = agora;
+  const limite = agora - 180 * 864e5; for (const k in S.del) if (S.del[k] < limite) delete S.del[k];
+  tirarFoto();
+}
+
+/* ---------- registro de atividade ---------- */
+function reg(txt, ref) {
+  if (!EU) return;
+  S.log.push({ id: uid(), em: nowStr(), por: EU.uid, txt, ...(ref ? { ref } : {}) });
+}
+function podarLog() {
+  if (S.log.length <= 1500) return;
+  S.log.sort((a, b) => a.em.localeCompare(b.em));
+  S.log = S.log.slice(-1500);
+}
+
+/* =========================================================
+   USUÁRIOS (lista assinada pelo administrador)
+   ========================================================= */
+let EU = null; try { EU = JSON.parse(localStorage.getItem(KEY_EU)); } catch (e) { EU = null; }
+const saveEu = () => { EU ? localStorage.setItem(KEY_EU, JSON.stringify(EU)) : localStorage.removeItem(KEY_EU); };
+const dirRec = () => S.sis.find(x => x.id === 'dir');
+const DIR = () => (dirRec() || {}).data || { users: [], cargos: [] };
+const usuarios = () => DIR().users || [];
+const cargos = () => DIR().cargos || [];
+const usuario = id => usuarios().find(u => u.id === id);
+const usuarioLogin = l => usuarios().find(u => norm(u.login) === norm(l));
+const cargo = id => cargos().find(c => c.id === id);
+const eu = () => EU && usuario(EU.uid);
+const souAdm = () => !!(eu() && eu().admin);
+const nomeU = id => (usuario(id) || {}).nome || 'Alguém';
+const primeiro = id => nomeU(id).split(' ')[0];
+const avatar = (id, cls = '') => { const u = usuario(id); return `<span class="av ${u && u.admin ? 'b' : ''} ${cls}" title="${esc(u ? u.nome : '')}">${esc(iniciais(u ? u.nome : '?'))}</span>`; };
+const ativos = () => usuarios().filter(u => !u.removido);
+const pedido = id => S.pedidos.find(p => p.id === id);
+const acesso = id => S.acessos.find(a => a.id === id);
+function statusU(u) {
+  if (u.removido) return { t: 'Removido', c: 'bad' };
+  if (!u.aprovado) return pedido(u.id) ? { t: 'Pediu acesso', c: 'warn' } : { t: 'Aguardando 1º acesso', c: '' };
+  return { t: 'Ativo', c: 'ok' };
+}
+const pendentes = () => usuarios().filter(u => !u.removido && !u.aprovado && pedido(u.id));
+
+/* =========================================================
+   REGRAS
+   ========================================================= */
+const cfg = () => { const c = S.prefs.find(p => p.id === 'cfg') || {}; return { ...CFG_PADRAO, ...c }; };
+function cfgRef() { let c = S.prefs.find(p => p.id === 'cfg'); if (!c) { c = structuredClone(CFG_PADRAO); S.prefs.push(c); } c.extras ??= []; return c; }
+const etapas = () => [...S.etapas].sort((a, b) => a.ord - b.ord);
+const etapa = id => S.etapas.find(e => e.id === id);
+const papel = id => (etapa(id) || {}).papel || '';
+const etNome = id => (etapa(id) || {}).nome || 'Etapa removida';
+const etIdx = id => etapas().findIndex(e => e.id === id);
+function etCls(id) {
+  const p = papel(id);
+  if (p === 'resposta') return 'info';
+  if (p === 'correcao') return 'bad';
+  if (p === 'fim') return 'ok';
+  const ord = etapas(), i = etIdx(id), iR = ord.findIndex(e => e.papel === 'resposta');
+  if (iR >= 0 && i > iR) return 'ok';
+  return i <= 0 ? '' : 'warn';
+}
+const pillEt = id => `<span class="pill ${etCls(id)}"><i></i>${esc(etNome(id))}</span>`;
+const pillSt = st => { const s = ST.find(x => x.id === st) || ST[0]; return `<span class="pill ${s.cls}"><i></i>${s.nome}</span>`; };
+const pillRec = st => `<span class="pill ${REC_ST[st].cls}"><i></i>${REC_ST[st].nome}</span>`;
+const obra = id => S.obras.find(o => o.id === id);
+const obrasOrd = () => [...S.obras].sort((a, b) => String(a.num).localeCompare(String(b.num), 'pt-BR', { numeric: true }));
+const obraNome = o => o ? `Obra ${o.num}` : 'Obra removida';
+const nd = id => S.nds.find(n => n.id === id);
+const ndsObra = oid => S.nds.filter(n => n.obra === oid).sort((a, b) => b.comp.localeCompare(a.comp) || (b.num - a.num));
+const ndDe = (oid, comp) => S.nds.find(n => n.obra === oid && n.comp === comp);
+const compPadrao = () => addM(ymNow(), -1);
+const prazoData = comp => dateIn(addM(comp, 1), cfg().prazoDia);
+const ndTitulo = n => `${obraNome(obra(n.obra))} · ND ${n.num}`;
+const respND = n => n.resp || (usuarios().find(u => u.admin) || {}).id;
+function foiEnviada(n) {
+  const p = papel(n.etapa); if (p === 'resposta' || p === 'correcao' || p === 'fim') return true;
+  const ord = etapas(), iR = ord.findIndex(e => e.papel === 'resposta'), i = etIdx(n.etapa);
+  if (iR >= 0 && i > iR) return true;
+  return n.hist.some(h => ['resposta', 'fim'].includes(papel(h.etapa)));
+}
+const concluida = n => papel(n.etapa) === 'fim';
+const ultRodada = n => n.rodadas[n.rodadas.length - 1];
+const dataEnvio = n => { const r = [...n.rodadas].reverse().find(r => r.env); return r ? r.env : null; };
+function semResposta(n, asOf = todayStr()) {
+  if (papel(n.etapa) !== 'resposta') return 0;
+  const r = ultRodada(n); if (!r || !r.env || r.resp) return 0;
+  const d = r.env.slice(0, 10); if (addUteis(d, cfg().respDias) > asOf) return 0;
+  return uteisEntre(d, asOf);
+}
+const itemAtrasado = (it, asOf = todayStr()) => it.st === 'sol' && it.solEm && addUteis(it.solEm, cfg().docDias) <= asOf;
+const docsAtrasados = (n, asOf) => n.itens.filter(it => itemAtrasado(it, asOf));
+function todasTarefas() {
+  const out = [];
+  for (const n of S.nds) {
+    for (const x of n.notas) if (x.tarefa) out.push({ t: x, n, it: null });
+    for (const it of n.itens) for (const x of it.notas || []) if (x.tarefa) out.push({ t: x, n, it });
+  }
+  return out;
+}
+const tarefasAbertas = () => todasTarefas().filter(x => !x.t.feito);
+const nTarefasND = n => [...n.notas, ...n.itens.flatMap(i => i.notas || [])].filter(x => x.tarefa && !x.feito).length;
+const ordTar = (a, b) => (a.t.data || '9999').localeCompare(b.t.data || '9999') || (a.t.hora || '99').localeCompare(b.t.hora || '99') || (a.t.em || '').localeCompare(b.t.em || '');
+
+/* ---------- NDs recebidas ---------- */
+const recData = r => r.receb || '';
+const recUlt = r => r.hist[r.hist.length - 1];
+const recsAbertas = () => S.recs.filter(r => r.st !== 'fin').sort((a, b) => recData(a).localeCompare(recData(b)));
+function recParada(r, asOf = todayStr()) {
+  if (r.st === 'fin') return null;
+  const u = recUlt(r), desde = (u ? u.em : r.receb || '').slice(0, 10); if (!desde) return null;
+  const lim = addUteis(desde, cfg().recDias);
+  if (lim > asOf) return { lim, dias: 0, desde };
+  return { lim, dias: uteisEntre(desde, asOf), desde };
+}
+const REC_ALERTA = {
+  analise: (o, d) => `${obraNome(o)}: ND da consorciada em análise há ${plural(d, 'dia útil', 'dias úteis')}`,
+  revisao: (o, d) => `${obraNome(o)}: consorciada não reenviou a revisão há ${plural(d, 'dia útil', 'dias úteis')}`,
+  aprovada: (o, d) => `${obraNome(o)}: aprovada e não enviada ao financeiro há ${plural(d, 'dia útil', 'dias úteis')}`,
+};
+function alertasRec(asOf = todayStr()) {
+  const out = [];
+  for (const r of S.recs) {
+    const p = recParada(r, asOf); if (!p || !p.dias) continue;
+    out.push({ sev: 'am', o: 3, txt: REC_ALERTA[r.st](obra(r.obra), p.dias), sub: `${r.num ? 'ND ' + r.num + ' · ' : ''}${mesCurto(r.comp)} · recebida ${dm(r.receb)}`, act: 'abrirRec', id: r.id });
+  }
+  return out;
+}
+
+function alertas(asOf = todayStr()) {
+  const c = cfg(), out = [], comp = addM(asOf.slice(0, 7), -1);
+  for (const o of obrasOrd()) {
+    const n = ndDe(o.id, comp);
+    if (n && foiEnviada(n)) continue;
+    const D = prazoData(comp), dif = diasEntre(asOf, D);
+    if (dif < 0) out.push({ sev: 'red', o: 0, txt: `${obraNome(o)}: ND de ${MESES[+comp.slice(5) - 1]} não enviada`, sub: `Prazo venceu dia ${dm(D)}, há ${plural(-dif, 'dia')}`, act: n ? 'abrirND' : 'abrirObra', id: n ? n.id : o.id });
+    else if (dif <= c.avisoDias) out.push({ sev: 'am', o: 1, txt: `${obraNome(o)}: ND de ${MESES[+comp.slice(5) - 1]} ${n ? 'ainda não enviada' : 'ainda não criada'}`, sub: dif === 0 ? `Prazo é hoje (${dm(D)})` : `Prazo ${dm(D)}, faltam ${plural(dif, 'dia')}`, act: n ? 'abrirND' : 'abrirObra', id: n ? n.id : o.id });
+  }
+  for (const n of S.nds) {
+    if (n.comp >= comp || foiEnviada(n)) continue;
+    out.push({ sev: 'red', o: 0, txt: `${ndTitulo(n)} (${mesCurto(n.comp)}) não enviada`, sub: `Prazo venceu dia ${dm(prazoData(n.comp))}`, act: 'abrirND', id: n.id });
+  }
+  for (const n of S.nds) {
+    if (concluida(n)) continue;
+    const sr = semResposta(n, asOf);
+    if (sr) out.push({ sev: 'red', o: 2, txt: `${ndTitulo(n)}: consorciada sem resposta`, sub: `Enviada dia ${dm(dataEnvio(n))}, há ${plural(sr, 'dia útil', 'dias úteis')}`, act: 'abrirND', id: n.id });
+    for (const it of docsAtrasados(n, asOf)) out.push({ sev: 'am', o: 3, txt: `${obraNome(obra(n.obra))}: ${it.nome} não recebido`, sub: `Solicitado${it.solPara ? ' a ' + it.solPara : ''} dia ${dm(it.solEm)}, há ${plural(uteisEntre(it.solEm, asOf), 'dia útil', 'dias úteis')}`, act: 'abrirND', id: n.id });
+  }
+  for (const { t, n, it } of tarefasAbertas()) {
+    if (!t.data || t.data > asOf) continue;
+    out.push({ sev: t.data < asOf ? 'red' : 'am', o: 4, txt: t.txt, sub: `${t.data < asOf ? 'Atrasada desde ' + dm(t.data) : 'Para hoje' + (t.hora ? ' às ' + t.hora : '')} · ${ndTitulo(n)}${it ? ' · ' + it.nome : ''}`, act: 'abrirND', id: n.id });
+  }
+  out.push(...alertasRec(asOf));
+  if (souAdm()) for (const u of pendentes()) out.push({ sev: 'info', o: -1, txt: `${u.nome} pediu acesso`, sub: `Aprove em Usuários e cargos`, act: 'tab', id: 'usuarios' });
+  const pr = { red: 0, am: 1, info: 2 };
+  return out.sort((a, b) => (a.o === -1 ? -1 : b.o === -1 ? 1 : 0) || pr[a.sev] - pr[b.sev] || a.o - b.o);
+}
+
+/* =========================================================
+   CRIPTOGRAFIA
+   ========================================================= */
+const enc = new TextEncoder(), dec = new TextDecoder();
+const junta = (a, b) => { const o = new Uint8Array(a.length + b.length); o.set(a); o.set(b, a.length); return o; };
+function b64(u8) { let s = ''; for (let i = 0; i < u8.length; i += 0x8000) s += String.fromCharCode.apply(null, u8.subarray(i, i + 0x8000)); return btoa(s); }
+const unb64 = t => Uint8Array.from(atob(t), c => c.charCodeAt(0));
+const hexDe = async (u8, tag) => [...new Uint8Array(await crypto.subtle.digest('SHA-256', junta(u8, enc.encode(tag))))].map(b => b.toString(16).padStart(2, '0')).join('');
+async function derivar(senha, salt = SALT) {
+  const base = await crypto.subtle.importKey('raw', enc.encode(senha), 'PBKDF2', false, ['deriveBits']);
+  const bits = new Uint8Array(await crypto.subtle.deriveBits({ name: 'PBKDF2', hash: 'SHA-256', salt: enc.encode(salt), iterations: 310000 }, base, 512));
+  const aux = bits.slice(32);
+  return { id: (await hexDe(aux, 'id')).slice(0, 32), tok: await hexDe(aux, 'tok'), k: b64(bits.slice(0, 32)) };
+}
+const chaveDe = sy => crypto.subtle.importKey('raw', unb64(sy.k), 'AES-GCM', false, ['encrypt', 'decrypt']);
+async function comprimir(u8, sim) {
+  if (typeof CompressionStream === 'undefined') return null;
+  const st = new Blob([u8]).stream().pipeThrough(sim ? new CompressionStream('gzip') : new DecompressionStream('gzip'));
+  return new Uint8Array(await new Response(st).arrayBuffer());
+}
+async function cifrar(obj, sy = SY) {
+  let dados = enc.encode(JSON.stringify(obj)), pre = 'v1.';
+  const gz = await comprimir(dados, true); if (gz) { dados = gz; pre = 'g1.'; }
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const ct = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, await chaveDe(sy), dados));
+  return pre + b64(junta(iv, ct));
+}
+async function decifrar(txt, sy = SY) {
+  const pre = txt.slice(0, 3), bruto = unb64(txt.slice(3));
+  let dados = new Uint8Array(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: bruto.slice(0, 12) }, await chaveDe(sy), bruto.slice(12)));
+  if (pre === 'g1.') dados = await comprimir(dados, false);
+  return JSON.parse(dec.decode(dados));
+}
+async function aesDeSenha(senha, saltB64) {
+  const base = await crypto.subtle.importKey('raw', enc.encode(senha), 'PBKDF2', false, ['deriveKey']);
+  return crypto.subtle.deriveKey({ name: 'PBKDF2', hash: 'SHA-256', salt: unb64(saltB64), iterations: 310000 }, base, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
+}
+
+/* ---------- assinatura do administrador (ECDSA P-256) ---------- */
+const ECDSA = { name: 'ECDSA', namedCurve: 'P-256' }, ASSIN = { name: 'ECDSA', hash: 'SHA-256' };
+let ADMK = null; // chave privada do administrador, só no aparelho dele depois de desbloquear
+let DIR_INVALIDO = false;
+async function chavePublica() {
+  const rec = S.sis.find(x => x.id === 'adm');
+  let pub = ADM_PUB || localStorage.getItem(KEY_PIN);
+  if (!pub && rec && rec.pub) { pub = rec.pub; localStorage.setItem(KEY_PIN, pub); }
+  if (!pub) return null;
+  return crypto.subtle.importKey('raw', unb64(pub), ECDSA, false, ['verify']);
+}
+async function verificarDir(r) {
+  try {
+    const k = await chavePublica(); if (!k || !r || !r.sig) return false;
+    return await crypto.subtle.verify(ASSIN, k, unb64(r.sig), enc.encode(JSON.stringify(r.data)));
+  } catch (e) { return false; }
+}
+// Confere a lista de usuários. Se alguém mexeu sem a chave do administrador, volta para a última válida.
+async function validarDir() {
+  const r = dirRec();
+  if (r && await verificarDir(r)) { const { u, ...lim } = r; localStorage.setItem(KEY_DIR, JSON.stringify(lim)); DIR_INVALIDO = false; return; }
+  let bom = null; try { bom = JSON.parse(localStorage.getItem(KEY_DIR)); } catch (e) {}
+  S.sis = S.sis.filter(x => x.id !== 'dir');
+  if (bom && await verificarDir(bom)) S.sis.push(bom);
+  DIR_INVALIDO = !!r;
+}
+async function assinarDir(data) {
+  if (!ADMK) throw new Error('adm bloqueado');
+  data.ver = (data.ver || 0) + 1; data.em = nowStr();
+  const sig = b64(new Uint8Array(await crypto.subtle.sign(ASSIN, ADMK, enc.encode(JSON.stringify(data)))));
+  const rec = { id: 'dir', data, sig };
+  S.sis = S.sis.filter(x => x.id !== 'dir'); S.sis.push(rec);
+  localStorage.setItem(KEY_DIR, JSON.stringify(rec)); DIR_INVALIDO = false;
+}
+async function mudarDir(fn) { const d = structuredClone(DIR()); d.users ??= []; d.cargos ??= []; fn(d); await assinarDir(d); }
+
+/* guarda a chave do administrador no próprio aparelho (IndexedDB), sem poder ser exportada */
+const idb = (modo, fn) => new Promise((ok, erro) => {
+  const rq = indexedDB.open('nds2', 1);
+  rq.onupgradeneeded = () => rq.result.createObjectStore('k');
+  rq.onerror = () => erro(rq.error);
+  rq.onsuccess = () => { const tx = rq.result.transaction('k', modo), st = tx.objectStore('k'), r = fn(st); tx.oncomplete = () => ok(r && r.result); tx.onerror = () => erro(tx.error); };
+});
+async function lembrarAdm() { try { await idb('readwrite', st => st.put(ADMK, 'adm')); } catch (e) {} }
+async function recuperarAdm() { try { ADMK = (await idb('readonly', st => st.get('adm'))) || null; } catch (e) { ADMK = null; } }
+async function esquecerAdm() { ADMK = null; try { await idb('readwrite', st => st.delete('adm')); } catch (e) {} }
+async function desbloquearAdm(senha) {
+  const rec = S.sis.find(x => x.id === 'adm'); if (!rec) throw new Error('sem adm');
+  const k = await aesDeSenha(senha, rec.priv.salt);
+  const jwk = JSON.parse(dec.decode(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: unb64(rec.priv.iv) }, k, unb64(rec.priv.ct))));
+  const priv = await crypto.subtle.importKey('jwk', jwk, ECDSA, false, ['sign']);
+  // confere se é mesmo o par da chave pública fixada
+  const teste = enc.encode('nds2'), sig = await crypto.subtle.sign(ASSIN, priv, teste), pub = await chavePublica();
+  if (!pub || !(await crypto.subtle.verify(ASSIN, pub, sig, teste))) throw new Error('par inválido');
+  ADMK = priv; await lembrarAdm();
+}
+async function novaChaveAdm(senha) {
+  const kp = await crypto.subtle.generateKey(ECDSA, true, ['sign', 'verify']);
+  const pub = b64(new Uint8Array(await crypto.subtle.exportKey('raw', kp.publicKey)));
+  const jwk = await crypto.subtle.exportKey('jwk', kp.privateKey);
+  const salt = b64(crypto.getRandomValues(new Uint8Array(16))), iv = crypto.getRandomValues(new Uint8Array(12));
+  const ct = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, await aesDeSenha(senha, salt), enc.encode(JSON.stringify(jwk))));
+  ADMK = await crypto.subtle.importKey('jwk', jwk, ECDSA, false, ['sign']);
+  return { id: 'adm', pub, priv: { salt, iv: b64(iv), ct: b64(ct) } };
+}
+
+/* =========================================================
+   SINCRONIZAÇÃO
+   ========================================================= */
+let SY = null;
+try { SY = JSON.parse(localStorage.getItem(KEY_SYNC)); } catch (e) { SY = null; }
+const saveSync = () => { try { SY ? localStorage.setItem(KEY_SYNC, JSON.stringify(SY)) : localStorage.removeItem(KEY_SYNC); } catch (e) {} };
+const dadosSync = st => { const { ultimoBackup, ...r } = st; return r; };
+function canon(st) {
+  const d = dadosSync(st), o = {};
+  for (const k of Object.keys(d).sort()) {
+    const v = d[k];
+    if (Array.isArray(v)) o[k] = [...v].sort((a, b) => String(a.id).localeCompare(String(b.id))).map(x => JSON.stringify(x));
+    else if (k === 'del') o[k] = Object.keys(v).sort().map(x => x + '=' + v[x]);
+    else o[k] = JSON.stringify(v);
+  }
+  return JSON.stringify(o);
+}
+function mesclar(loc, rem) {
+  const del = { ...(rem.del || {}) };
+  for (const [k, t] of Object.entries(loc.del || {})) del[k] = Math.max(del[k] || 0, t);
+  const escolhe = (a, b) => !a ? b : !b ? a : ((b.u || 0) > (a.u || 0) ? b : a);
+  const junta2 = (pre, A, B) => {
+    const m = new Map();
+    for (const x of A || []) m.set(x.id, x);
+    for (const x of B || []) m.set(x.id, escolhe(m.get(x.id), x));
+    return [...m.values()].filter(x => !(del[pre + x.id] !== undefined && del[pre + x.id] >= (x.u || 0)));
+  };
+  const out = { ...loc };
+  for (const c of COLS) out[c] = junta2(c + ':', loc[c], rem[c]);
+  out.del = del;
+  return out;
+}
+async function api(method, body, sy = SY, rota = 'v') {
+  const r = await fetch(`${SYNC_URL}/${rota}/${sy.id}`, { method, cache: 'no-store',
+    headers: { Authorization: 'Bearer ' + sy.tok, ...(body ? { 'Content-Type': 'application/json' } : {}) }, body: body ? JSON.stringify(body) : undefined });
+  let j = {}; try { j = await r.json(); } catch (e) {}
+  return { status: r.status, j };
+}
+let syncando = false, syncDeNovo = false, syncTimer = null;
+function agendarSync(ms = 2000) { if (!SY) return; clearTimeout(syncTimer); syncTimer = setTimeout(() => sincronizar(), ms); }
+async function sincronizar(manual) {
+  if (!SY) return;
+  if (syncando) { syncDeNovo = true; return; }
+  syncando = true; clearTimeout(syncTimer); desenharSync('…');
+  let mudouAqui = false;
+  try {
+    for (let t = 0; t < 5; t++) {
+      const g = await api('GET');
+      let base = 0, remoto = null;
+      if (g.status === 200) { base = g.j.ver; remoto = await decifrar(g.j.blob); }
+      else if (g.status !== 404) throw new Error('GET ' + g.status);
+      if (remoto && remoto.migrado) { senhaTrocada(); return; }
+      if (remoto) {
+        const antes = canon(S), m = mesclar(S, remoto);
+        m.ultimoBackup = S.ultimoBackup;
+        S = m; normalizar(); await validarDir();
+        if (canon(S) !== antes) { mudouAqui = true; persistir(); tirarFoto(); }
+        if (canon(S) === canon(remoto)) { SY.ver = base; break; }
+      }
+      const p = await api('PUT', { baseVer: base, blob: await cifrar(dadosSync(S)) });
+      if (p.status === 200) { SY.ver = p.j.ver; break; }
+      if (p.status !== 409) throw new Error('PUT ' + p.status);
+    }
+    SY.ult = nowStr(); SY.erro = null;
+    agendarFila(1500);
+    if (manual) toast('Sincronizado');
+  } catch (e) {
+    SY && (SY.erro = navigator.onLine === false ? 'Sem internet' : 'Sem conexão');
+    if (manual) toast('Não consegui sincronizar agora');
+  } finally {
+    syncando = false; saveSync(); desenharSync();
+    if (mudouAqui && !$('.sheet.show')) render();
+    if (syncDeNovo) { syncDeNovo = false; agendarSync(400); }
+  }
+}
+function desenharSync(estado) {
+  const b = $('#syncBox'); if (!b || !SY) return;
+  const cl = estado === '…' ? 'am' : SY.erro ? 'bad' : '';
+  const txt = estado === '…' ? 'Sincronizando' : SY.erro ? SY.erro : SY.ult ? 'Sincronizado' : 'Aguardando';
+  b.innerHTML = `<i class="dot ${cl}"></i><span>${txt}</span>`;
+  b.title = SY.ult ? `Última sincronização: ${dmh(SY.ult)}` : '';
+}
+function senhaTrocada() {
+  sairLocal();
+  AUTH = { tela: 'login', msg: 'A senha da equipe foi trocada pelo administrador. Entre com a senha nova.' };
+  render();
+}
+
+/* =========================================================
+   ENTRAR, CONFIGURAR E SAIR
+   ========================================================= */
+let AUTH = { tela: 'login' };
+async function entrar(login, senha) {
+  login = login.trim();
+  if (!login || !senha) throw new Error('Preencha usuário e senha.');
+  const cand = await derivar(senha);
+  let g;
+  try { g = await api('GET', null, cand); } catch (e) { throw new Error('Sem conexão. O primeiro acesso em cada aparelho precisa de internet.'); }
+  if (g.status === 404) throw new Error('Usuário ou senha incorretos.');
+  if (g.status !== 200) throw new Error('O servidor não respondeu. Tente de novo.');
+  const remoto = await decifrar(g.j.blob, cand);
+  if (remoto.migrado) throw new Error('Essa senha não vale mais. Peça a senha nova ao administrador.');
+  const mesmo = SY && SY.id === cand.id;
+  S = mesmo ? mesclar(S, remoto) : remoto; normalizar();
+  await validarDir();
+  const u = usuarioLogin(login);
+  if (!u) { if (!mesmo) S = vazio(); normalizar(); throw new Error('Usuário ou senha incorretos.'); }
+  if (u.removido) { if (!mesmo) S = vazio(); normalizar(); throw new Error('Seu acesso foi removido. Fale com o administrador.'); }
+  SY = { ...cand, ver: g.j.ver }; saveSync();
+  EU = { uid: u.id }; saveEu();
+  tirarFoto();
+  if (!u.aprovado && !pedido(u.id)) S.pedidos.push({ id: u.id, em: nowStr(), aparelho: nomeAparelho() });
+  marcarAcesso(true);
+  save(); await sincronizar();
+  if (u.admin) await recuperarAdm();
+}
+async function configurar({ nome, login, senha, senhaAdm }) {
+  const cand = await derivar(senha);
+  let g;
+  try { g = await api('GET', null, cand); } catch (e) { throw new Error('Sem conexão com o servidor.'); }
+  if (g.status === 200) throw new Error('Já existe uma equipe com essa senha. Use a tela de entrar.');
+  if (g.status !== 404) throw new Error('O servidor não respondeu. Tente de novo.');
+  S = vazio(); normalizar(); SNAP = new Map();
+  const adm = await novaChaveAdm(senhaAdm);
+  localStorage.setItem(KEY_PIN, adm.pub);
+  S.sis.push(adm);
+  const id = uid();
+  await assinarDir({ users: [{ id, nome, login, cargo: 'adm', admin: true, aprovado: true, criado: nowStr() }],
+    cargos: [{ id: 'adm', nome: 'Administrador', avisos: todosAvisos(true) }] });
+  await lembrarAdm();
+  SY = { ...cand, ver: 0 }; saveSync();
+  EU = { uid: id }; saveEu();
+  reg('Configurou o app');
+  marcarAcesso(true); save(); await sincronizar();
+}
+function marcarAcesso(forcar) {
+  if (!EU) return;
+  const a = acesso(EU.uid), agora = nowStr();
+  if (!forcar && a && a.em.slice(0, 13) === agora.slice(0, 13)) return false;
+  if (a) a.em = agora; else S.acessos.push({ id: EU.uid, em: agora });
+  return true;
+}
+function sairLocal() {
+  const meu = localStorage.getItem(MEU_EP);
+  if (meu && S && S.subs.some(x => x.ep === meu)) { S.subs = S.subs.filter(x => x.ep !== meu); }
+  SY = null; EU = null; ADMK = null; saveSync(); saveEu();
+  localStorage.removeItem(KEY); localStorage.removeItem(KEY_FILA); localStorage.removeItem(MEU_EP);
+  esquecerAdm(); S = vazio(); normalizar(); tirarFoto();
+}
+async function sair() {
+  const meu = localStorage.getItem(MEU_EP);
+  if (meu && S.subs.some(x => x.ep === meu)) { S.subs = S.subs.filter(x => x.ep !== meu); save(); try { await sincronizar(); await enviarFila(true); } catch (e) {} }
+  sairLocal(); AUTH = { tela: 'login' }; closeSheet(); render();
+}
+const nomeAparelho = () => /iPhone/.test(navigator.userAgent) ? 'iPhone' : /iPad/.test(navigator.userAgent) ? 'iPad' : /Android/.test(navigator.userAgent) ? 'Android' : /Mac/.test(navigator.userAgent) ? 'Mac' : 'Computador';
+
+/* ---------- trocar a senha da equipe (só o administrador) ---------- */
+async function trocarSenha(nova) {
+  await sincronizar();
+  const novo = await derivar(nova);
+  if (novo.id === SY.id) throw new Error('A senha nova é igual à atual.');
+  const g = await api('GET', null, novo);
+  if (g.status === 200) throw new Error('Essa senha já está em uso. Escolha outra.');
+  if (g.status !== 404) throw new Error('O servidor não respondeu.');
+  reg('Trocou a senha da equipe'); carimbar(); persistir();
+  const p = await api('PUT', { baseVer: 0, blob: await cifrar(dadosSync(S), novo) }, novo);
+  if (p.status !== 200) throw new Error('Não consegui gravar com a senha nova.');
+  // apaga os dados do cofre antigo e deixa só o aviso de que a senha mudou
+  const antigo = SY;
+  for (let t = 0; t < 4; t++) {
+    const ga = await api('GET', null, antigo);
+    const r = await api('PUT', { baseVer: ga.status === 200 ? ga.j.ver : 0, blob: await cifrar({ migrado: nowStr() }, antigo) }, antigo);
+    if (r.status === 200) break;
+  }
+  try { await api('PUT', { items: [] }, antigo, 'a'); } catch (e) {}
+  SY = { ...novo, ver: p.j.ver, ult: nowStr() }; saveSync();
+  localStorage.removeItem(KEY_FILA);
+  await enviarFila(true).catch(() => {});
+}
+
+/* ---------- trazer os dados da v1 ---------- */
+async function lerV1(senha) {
+  const v1 = await derivar(senha, SALT_V1);
+  const g = await api('GET', null, v1);
+  if (g.status === 404) throw new Error('Não encontrei dados da v1 com essa senha.');
+  if (g.status !== 200) throw new Error('O servidor não respondeu.');
+  return decifrar(g.j.blob, v1);
+}
+function importarDados(d, substituir) {
+  const resp = (usuarios().find(u => u.admin) || {}).id;
+  const limpa = arr => (arr || []).map(x => { const { u, ...r } = x; return r; });
+  const obras = limpa(d.obras), nds = limpa(d.nds).map(n => ({ resp, ...n })), recs = limpa(d.recs);
+  if (substituir) { S.obras = obras; S.nds = nds; S.recs = recs; if (d.etapas && d.etapas.length) S.etapas = limpa(d.etapas); }
+  else {
+    const add = (col, arr) => { for (const x of arr) if (!S[col].some(y => y.id === x.id)) S[col].push(x); };
+    add('obras', obras); add('nds', nds); add('recs', recs);
+  }
+  const c1 = (d.prefs || []).find(p => p.id === 'cfg');
+  if (c1) { const c = cfgRef(); for (const k of ['prazoDia', 'avisoDias', 'respDias', 'docDias', 'recDias', 'diarioHora', 'semDia', 'semHora', 'alertaHora', 'carnaval', 'extras']) if (c1[k] !== undefined) c[k] = structuredClone(c1[k]); }
+  normalizar();
+  reg(`Importou dados da v1 (${plural(obras.length, 'obra')}, ${plural(nds.length, 'ND')})`);
+  save();
+  return { obras: obras.length, nds: nds.length, recs: recs.length };
+}
+
+/* =========================================================
+   TELAS
+   ========================================================= */
+const ui = { tab: 'painel', view: null, comp: null, filtro: 'todas', ndTab: 'check', ndsF: 'abertas', ndsObra: '', recF: 'abertas', admTab: 'usuarios', verFeitas: false, verFer: false, indPer: 6, bq: '' };
+const NAV = [
+  ['painel', 'Painel', 'home'], ['nds', 'NDs emitidas', 'doc'], ['recebidas', 'NDs recebidas', 'in'], ['obras', 'Obras', 'build'],
+  ['tarefas', 'Tarefas', 'check'], ['ind', 'Indicadores', 'chart'],
+];
+const logado = () => !!(SY && EU);
+
+function render() {
+  if (!logado()) return renderAuth();
+  const u = eu();
+  if (!u) { if (!usuarios().length) { AUTH = { tela: 'carregando', txt: 'Carregando dados…', sair: true }; return renderAuth(); } sairLocal(); AUTH = { tela: 'login', msg: 'Seu usuário não existe mais. Fale com o administrador.' }; return renderAuth(); }
+  if (u.removido) { sairLocal(); AUTH = { tela: 'login', msg: 'Seu acesso foi removido pelo administrador.' }; return renderAuth(); }
+  if (!u.aprovado) return renderEspera(u);
+  $('#auth').hidden = true; $('#app').hidden = false;
+  ui.comp ||= compPadrao();
+  desenharNav();
+  let html, crumb;
+  const v = ui.view;
+  if (v && v.t === 'nd' && nd(v.id)) { const n = nd(v.id); html = vND(n); crumb = `<button data-act="tab" data-id="nds">NDs emitidas</button> / <b>${esc(ndTitulo(n))}</b>`; }
+  else if (v && v.t === 'obra' && obra(v.id)) { const o = obra(v.id); html = vObra(o); crumb = `<button data-act="tab" data-id="obras">Obras</button> / <b>${esc(obraNome(o))}</b>`; }
+  else if (v && v.t === 'busca') { html = vBusca(); crumb = '<b>Buscar</b>'; }
+  else {
+    ui.view = null;
+    if (ui.tab === 'usuarios' && !souAdm()) ui.tab = 'painel';
+    html = ({ painel: vPainel, nds: vNDs, recebidas: vRecebidas, obras: vObras, tarefas: vTarefas, ind: vIndicadores, usuarios: vUsuarios, ajustes: vAjustes })[ui.tab]();
+    crumb = `<b>${({ usuarios: 'Usuários e cargos', ajustes: 'Ajustes' })[ui.tab] || NAV.find(x => x[0] === ui.tab)[1]}</b>`;
+  }
+  $('#crumb').innerHTML = crumb;
+  $('#view').innerHTML = `<div class="page">${html}</div>`;
+  desenharSync();
+}
+function desenharNav() {
+  const ativo = ui.view && ui.view.t === 'busca' ? '' : ui.view && ui.view.t === 'nd' ? 'nds' : ui.view && ui.view.t === 'obra' ? 'obras' : ui.tab;
+  const h = todayStr(), nt = tarefasAbertas().filter(x => x.t.data && x.t.data <= h).length, nr = recsAbertas().length;
+  const nAbertas = S.nds.filter(n => !concluida(n)).length, np = souAdm() ? pendentes().length : 0;
+  const ct = { nds: nAbertas, recebidas: nr, tarefas: nt };
+  const link = (id, nome, ic, extra = '') => `<a data-act="tab" data-id="${id}" class="${ativo === id ? 'on' : ''}">${ico(ic)}${nome}${extra}</a>`;
+  $('#nav').innerHTML = NAV.map(([id, nome, ic]) => link(id, nome, ic, ct[id] ? `<span class="ct ${id === 'tarefas' ? 'al' : ''}">${ct[id]}</span>` : '')).join('')
+    + `<div class="sec">${souAdm() ? 'Administração' : 'Conta'}</div>`
+    + (souAdm() ? link('usuarios', 'Usuários e cargos', 'users', np ? `<span class="ct al">${np}</span>` : '') : '')
+    + link('ajustes', 'Ajustes', 'cog');
+  const u = eu(), c = cargo(u.cargo);
+  $('#meBox').innerHTML = `${avatar(u.id)}<div style="min-width:0;flex:1"><div class="n">${esc(u.nome)}</div><div class="c">${esc(c ? c.nome : '')}</div></div><button class="btn ghost sm" data-act="sair" title="Sair">${ico('out')}</button>`;
+  const bnItem = (id, nome, ic, n) => `<a data-act="tab" data-id="${id}" class="${ativo === id ? 'on' : ''}">${ico(ic)}${nome}${n ? `<span class="ct">${n}</span>` : ''}</a>`;
+  const outros = !['painel', 'nds', 'recebidas', 'tarefas'].includes(ativo) && ativo;
+  $('#bn').innerHTML = bnItem('painel', 'Painel', 'home') + bnItem('nds', 'NDs', 'doc') + bnItem('recebidas', 'Recebidas', 'in') + bnItem('tarefas', 'Tarefas', 'check', nt)
+    + `<a data-act="maisMenu" class="${outros ? 'on' : ''}">${ico('more')}Mais${np ? `<span class="ct">${np}</span>` : ''}</a>`;
+}
+
+/* ---------- entrar ---------- */
+function renderAuth() {
+  $('#app').hidden = true; const a = $('#auth'); a.hidden = false;
+  const t = AUTH.tela, msg = AUTH.msg ? `<div class="${AUTH.ok ? 'lok' : 'lerr'}">${esc(AUTH.msg)}</div>` : '';
+  let corpo;
+  if (t === 'carregando') corpo = `<div class="lcard" style="text-align:center"><div class="spin"></div><h1>${esc(AUTH.txt || 'Entrando…')}</h1><p class="s" style="margin:6px 0 0">Isso leva alguns segundos.</p>${AUTH.sair ? `<div class="actions" style="margin-top:16px"><button class="btn" data-act="sair">Sair</button></div>` : ''}</div>`;
+  else if (t === 'config') corpo = `<form class="lcard" data-form="config">
+      <h1>Configurar o app</h1><p class="s">Faça isso uma vez só. Você será o administrador.</p>${msg}
+      <div class="field"><label for="cfNome">Seu nome</label><input id="cfNome" autocomplete="name" placeholder="Lucca"></div>
+      <div class="field"><label for="cfLogin">Seu usuário</label><input id="cfLogin" autocapitalize="off" autocomplete="username" placeholder="lucca"></div>
+      <div class="field"><label for="cfSenha">Senha da equipe</label><input id="cfSenha" type="password" autocomplete="new-password"></div>
+      <div class="field"><label for="cfSenha2">Repita a senha da equipe</label><input id="cfSenha2" type="password" autocomplete="new-password"></div>
+      <p class="hint" style="margin-top:-6px">É a senha que você vai passar para todos. Mínimo de 10 caracteres.</p>
+      <div class="field"><label for="cfAdm">Senha de administrador</label><input id="cfAdm" type="password" autocomplete="new-password"></div>
+      <div class="field"><label for="cfAdm2">Repita a senha de administrador</label><input id="cfAdm2" type="password" autocomplete="new-password"></div>
+      <p class="hint" style="margin-top:-6px">Só sua. Protege a lista de usuários e não pode ser recuperada se você esquecer.</p>
+      <button class="btn pri lg full" type="submit">Criar e entrar</button>
+    </form>
+    <p class="lfoot"><button type="button" data-act="authTela" data-id="login">Voltar para entrar</button></p>`;
+  else corpo = `<form class="lcard" data-form="login">
+      <h1>Notas de Débito</h1><p class="s">Entre com seu usuário e a senha da equipe.</p>${msg}
+      <div class="field"><label for="lgUser">Usuário</label><input id="lgUser" autocapitalize="off" autocomplete="username" value="${esc(AUTH.login || '')}"></div>
+      <div class="field"><label for="lgSenha">Senha</label><input id="lgSenha" type="password" autocomplete="current-password"></div>
+      <button class="btn pri lg full" type="submit">Entrar</button>
+    </form>
+    <p class="lfoot">Acesso restrito à equipe Versátil.<br>Esqueceu a senha? Fale com o administrador.<br><button type="button" data-act="authTela" data-id="config">Primeira configuração do administrador</button></p>`;
+  a.innerHTML = `<div class="auth"><div class="lbox"><img class="logo" src="logo-claro.png" alt="Versátil Engenharia">${corpo}</div></div>`;
+  const f = a.querySelector('input'); if (f && innerWidth > 860) setTimeout(() => (a.querySelector('#lgUser')?.value ? a.querySelector('#lgSenha') : f).focus(), 30);
+}
+function renderEspera(u) {
+  if (!pedido(u.id)) { S.pedidos.push({ id: u.id, em: nowStr(), aparelho: nomeAparelho() }); save(); }
+  $('#app').hidden = true; const a = $('#auth'); a.hidden = false;
+  a.innerHTML = `<div class="auth"><div class="lbox"><img class="logo" src="logo-claro.png" alt="Versátil Engenharia">
+    <div class="lcard"><h1>Aguardando aprovação</h1><p class="s">Olá, ${esc(u.nome.split(' ')[0])}. Seu primeiro acesso foi registrado. O administrador precisa aprovar antes de você entrar.</p>
+    <div class="note">Esta tela atualiza sozinha. Se preferir, avise o administrador.</div>
+    <div class="actions"><button class="btn" data-act="sair">Sair</button><button class="btn pri" data-act="syncAgora">Verificar agora</button></div></div>
+    </div></div>`;
+}
+
+/* ---------- Painel ---------- */
+function vPainel() {
+  const comp = ui.comp, obras = obrasOrd();
+  const cabec = `<div class="ph"><div><h1>Painel</h1><p>Olá, ${esc(eu().nome.split(' ')[0])}. Competência de ${MESES[+comp.slice(5) - 1]} · prazo de envio ${dm(prazoData(comp))}</p></div><div class="sp"></div>
+    <div class="acts">${compSel()}<button class="btn pri" data-act="novaND" data-id="|${comp}">${ico('plus')}Nova ND</button></div></div>`;
+  if (!obras.length) return cabec + `<div class="card"><div class="empty">Nenhuma obra cadastrada ainda.<br>Comece cadastrando as obras em consórcio.<br><button class="btn pri" data-act="novaObra">Cadastrar obra</button></div></div>`;
+  const lista = obras.map(o => ({ o, n: ndDe(o.id, comp) }));
+  const env = lista.filter(x => x.n && foiEnviada(x.n)).length, fim = lista.filter(x => x.n && concluida(x.n)).length;
+  const corr = lista.filter(x => x.n && papel(x.n.etapa) === 'correcao');
+  const semR = lista.filter(x => x.n && semResposta(x.n));
+  const D = prazoData(comp), dif = diasEntre(todayStr(), D);
+  const prazoV = env === lista.length ? `<div class="v">OK</div><div class="h">Todas enviadas</div>`
+    : dif < 0 ? `<div class="v num late">${-dif} <small>dias</small></div><div class="h late">Venceu ${dm(D)}</div>`
+    : `<div class="v num">${dif} <small>${dif === 1 ? 'dia' : 'dias'}</small></div><div class="h">${dif === 0 ? 'É hoje' : `${SEMANA[dow(D)]}, ${dmy(D)}`}</div>`;
+  const al = alertas(), prox = tarefasAbertas().sort(ordTar).slice(0, 6);
+  let filtrada = lista;
+  if (ui.filtro === 'pend') filtrada = lista.filter(x => !x.n || !concluida(x.n));
+  if (ui.filtro === 'minhas') filtrada = lista.filter(x => x.n && respND(x.n) === EU.uid);
+  return cabec + `
+  <div class="kpis">
+    <div class="kpi"><div class="l">Enviadas à consorciada</div><div class="v num">${env} <small>de ${lista.length}</small></div><div class="bar"><i style="width:${lista.length ? env / lista.length * 100 : 0}%"></i></div></div>
+    <div class="kpi"><div class="l">Prazo de envio</div>${prazoV}</div>
+    <div class="kpi"><div class="l">Em correção</div><div class="v num">${corr.length}</div><div class="h">${corr.length ? corr.map(x => 'Obra ' + esc(x.o.num)).join(', ') : `${plural(fim, 'concluída')}`}</div></div>
+    <div class="kpi"><div class="l">Sem resposta</div><div class="v num ${semR.length ? 'late' : ''}">${semR.length}</div><div class="h">há mais de ${plural(cfg().respDias, 'dia útil', 'dias úteis')}</div></div>
+  </div>
+  <div class="grid2">
+    <div class="card">
+      <div class="ch"><h2>Obras</h2><span class="c">${plural(lista.length, 'obra ativa', 'obras ativas')}</span><div class="sp"></div>
+        <div class="seg">${[['todas', 'Todas'], ['pend', 'Pendentes'], ['minhas', 'Minhas']].map(([k, t]) => `<button class="${ui.filtro === k ? 'on' : ''}" data-act="filtro" data-id="${k}">${t}</button>`).join('')}</div></div>
+      ${filtrada.length ? `<div class="tw"><table>
+        <thead><tr><th>Obra</th><th>ND</th><th>Etapa</th><th class="hide-m">Checklist</th><th class="hide-m">Resp.</th></tr></thead>
+        <tbody>${filtrada.map(({ o, n }) => linhaObraPainel(o, n, comp)).join('')}</tbody></table></div>` : `<div class="empty">Nada neste filtro.</div>`}
+    </div>
+    <div class="stack">
+      <div class="card"><div class="ch"><h2>Atenção</h2><span class="c">${al.length || ''}</span></div>
+        ${al.length ? `<div class="alist">${al.slice(0, 10).map(rowAlerta).join('')}</div>${al.length > 10 ? `<div class="cb muted" style="font-size:12px">e mais ${al.length - 10}…</div>` : ''}` : `<div class="empty">Nenhuma pendência urgente.</div>`}</div>
+      <div class="card"><div class="ch"><h2>Próximas tarefas</h2><div class="sp"></div><button class="btn ghost sm" data-act="tab" data-id="tarefas">Ver todas</button></div>
+        ${prox.length ? `<div class="tasks">${prox.map(rowTarefa).join('')}</div>` : `<div class="empty">Nenhuma tarefa em aberto.</div>`}</div>
+    </div>
+  </div>`;
+}
+const compSel = () => `<div class="comp"><button data-act="compMv" data-id="-1" aria-label="Mês anterior">${ico('left')}</button><b>${mesAno(ui.comp)}</b><button data-act="compMv" data-id="1" aria-label="Próximo mês">${ico('right')}</button></div>`;
+function barraCheck(n) {
+  const tot = n.itens.length; if (!tot) return `<span class="muted" style="font-size:12px">Sem itens</span>`;
+  const c = k => n.itens.filter(i => i.st === k).length, w = k => c(k) / tot * 100 + '%';
+  const ok = c('lan') + c('na');
+  return `<div class="prog"><div class="t">${['lan', 'na', 'rec', 'sol'].map(k => c(k) ? `<i style="width:${w(k)};background:${ST_COR[k]}"></i>` : '').join('')}</div><small class="num">${ok}/${tot}</small></div>`;
+}
+function flagsND(n) {
+  const f = [], sr = semResposta(n), at = docsAtrasados(n).length, rod = n.rodadas.filter(r => r.res === 'correcao').length;
+  if (!foiEnviada(n) && diasEntre(todayStr(), prazoData(n.comp)) < 0) f.push(['bad', 'Prazo vencido']);
+  if (sr) f.push(['bad', `Sem resposta · ${plural(sr, 'dia útil', 'dias úteis')}`]);
+  if (papel(n.etapa) === 'correcao' && rod) f.push(['', `${rod}ª rodada`]);
+  if (at) f.push(['', plural(at, 'documento atrasado', 'documentos atrasados')]);
+  return f.map(([c, t]) => `<div class="flag ${c}">${t}</div>`).join('');
+}
+function linhaObraPainel(o, n, comp) {
+  if (!n) return `<tr><td class="ob"><b>${esc(obraNome(o))}</b><span>${esc(o.consorcio || o.consorciada || '')}</span></td>
+    <td class="muted nw">—</td><td colspan="3"><button class="btn sm" data-act="novaND" data-id="${o.id}|${comp}">${ico('plus')}Criar ND ${proxNum(o)}</button></td></tr>`;
+  return `<tr class="cl" data-act="abrirND" data-id="${n.id}"><td class="ob"><b>${esc(obraNome(o))}</b><span>${esc(o.consorcio || o.consorciada || '')}</span></td>
+    <td class="mono">ND ${esc(n.num)}</td>
+    <td>${pillEt(n.etapa)}${flagsND(n)}</td>
+    <td class="hide-m">${barraCheck(n)}</td>
+    <td class="hide-m">${avatar(respND(n))}</td></tr>`;
+}
+const rowAlerta = a => `<button class="a" data-act="${a.act}" data-id="${a.id}"><i class="k ${a.sev === 'red' ? 'bad' : a.sev === 'info' ? 'info' : ''}"></i><div style="min-width:0"><b>${esc(a.txt)}</b><span>${esc(a.sub)}</span></div></button>`;
+function rowTarefa({ t, n, it }) {
+  const h = todayStr(), late = !t.feito && t.data && t.data < h, ctx = n.id + (it ? '_' + it.id : '');
+  return `<div class="t"><button class="ck ${t.feito ? 'on' : ''}" data-act="notaFeito" data-id="${ctx}|${t.id}" aria-label="Concluir"></button>
+    <div class="tx" data-act="abrirND" data-id="${n.id}"><b class="${t.feito ? 'feito' : ''}">${esc(t.txt)}</b>
+    <span>${t.data ? `<span class="${late ? 'late' : ''}">${late ? 'Atrasada · ' : ''}${quando(t.data)}${t.hora ? ' às ' + t.hora : ''}</span> · ` : ''}${esc(ndTitulo(n))}${it ? ' · ' + esc(it.nome) : ''}${t.por ? ' · ' + esc(primeiro(t.por)) : ''}</span></div></div>`;
+}
+
+/* ---------- NDs emitidas ---------- */
+function vNDs() {
+  let l = [...S.nds];
+  if (ui.ndsF === 'abertas') l = l.filter(n => !concluida(n));
+  if (ui.ndsF === 'concl') l = l.filter(n => concluida(n));
+  if (ui.ndsF === 'minhas') l = l.filter(n => respND(n) === EU.uid && !concluida(n));
+  if (ui.ndsObra) l = l.filter(n => n.obra === ui.ndsObra);
+  l.sort((a, b) => b.comp.localeCompare(a.comp) || String(obra(a.obra)?.num).localeCompare(String(obra(b.obra)?.num), 'pt-BR', { numeric: true }));
+  const lim = ui.ndsF === 'todas' || ui.ndsF === 'concl' ? 200 : 500;
+  return `<div class="ph"><div><h1>NDs emitidas</h1><p>Notas de débito que a Versátil cobra das consorciadas.</p></div><div class="sp"></div>
+    <div class="acts"><button class="btn pri" data-act="novaND" data-id="">${ico('plus')}Nova ND</button></div></div>
+  <div class="card">
+    <div class="ch"><div class="seg">${[['abertas', 'Em andamento'], ['minhas', 'Minhas'], ['concl', 'Concluídas'], ['todas', 'Todas']].map(([k, t]) => `<button class="${ui.ndsF === k ? 'on' : ''}" data-act="ndsF" data-id="${k}">${t}</button>`).join('')}</div>
+      <div class="sp"></div><select data-sel="ndsObra" style="width:auto;height:30px"><option value="">Todas as obras</option>${obrasOrd().map(o => `<option value="${o.id}" ${ui.ndsObra === o.id ? 'selected' : ''}>${esc(obraNome(o))}</option>`).join('')}</select></div>
+    ${l.length ? `<div class="tw"><table><thead><tr><th>Obra</th><th>ND</th><th>Competência</th><th>Etapa</th><th class="hide-m">Enviada</th><th class="hide-m">Correções</th><th class="hide-m">Checklist</th><th class="hide-m">Resp.</th></tr></thead>
+    <tbody>${l.slice(0, lim).map(n => { const o = obra(n.obra), env = dataEnvio(n), corr = n.rodadas.filter(r => r.res === 'correcao').length;
+      return `<tr class="cl" data-act="abrirND" data-id="${n.id}"><td class="ob"><b>${esc(obraNome(o))}</b><span>${esc(o ? o.consorcio || o.consorciada || '' : '')}</span></td><td class="mono">ND ${esc(n.num)}</td><td class="nw">${mesCurto(n.comp)}</td>
+      <td>${pillEt(n.etapa)}${flagsND(n)}</td><td class="hide-m nw muted">${env ? dm(env) : '—'}</td><td class="hide-m num">${corr || '—'}</td><td class="hide-m">${barraCheck(n)}</td><td class="hide-m">${avatar(respND(n))}</td></tr>`; }).join('')}</tbody></table></div>`
+      : `<div class="empty">Nenhuma ND neste filtro.</div>`}
+  </div>`;
+}
+
+/* ---------- ND ---------- */
+function proximas(n) {
+  const ord = etapas(), i = etIdx(n.etapa), p = papel(n.etapa), b = [];
+  const corrE = ord.find(e => e.papel === 'correcao'), respE = ord.find(e => e.papel === 'resposta');
+  const depois = ord.slice(i + 1).find(e => e.papel !== 'correcao');
+  if (p === 'resposta') {
+    if (corrE) b.push({ id: corrE.id, nome: 'Pediram correção', cls: '' });
+    const ok = ord.slice(Math.max(i, ord.indexOf(corrE)) + 1).find(e => e.papel !== 'correcao' && e.papel !== 'resposta');
+    if (ok) b.push({ id: ok.id, nome: `Aprovada → ${ok.nome}`, cls: 'pri' });
+  } else if (p === 'correcao') {
+    if (respE) b.push({ id: respE.id, nome: `Reenviar → ${respE.nome}`, cls: 'pri' });
+  } else if (depois) b.push({ id: depois.id, nome: `Avançar → ${depois.nome}`, cls: 'pri' });
+  return b;
+}
+function vND(n) {
+  const o = obra(n.obra) || {}, ord = etapas(), iA = etIdx(n.etapa);
+  const ultDe = eid => [...n.hist].reverse().find(h => h.etapa === eid);
+  const passos = ord.map((e, i) => {
+    const h = ultDe(e.id), cls = e.id === n.etapa ? 'cur' : (i < iA ? 'done' : '');
+    const extra = e.id === n.etapa && e.papel === 'correcao' ? ` · ${n.rodadas.filter(r => r.res === 'correcao').length}ª rodada` : '';
+    return `<button class="st ${cls}" data-act="irEtapa" data-id="${n.id}|${e.id}" title="Mover para esta etapa">${esc(e.nome)}<small>${h && i <= iA ? dm(h.em) + extra : '&nbsp;'}</small></button>`;
+  }).join('');
+  const prox = proximas(n), tot = n.itens.length, ok = n.itens.filter(i => i.st === 'lan' || i.st === 'na').length;
+  const D = prazoData(n.comp), sr = semResposta(n), env = foiEnviada(n), dif = diasEntre(todayStr(), D);
+  const nNotas = n.notas.length, t = ui.ndTab;
+  const situacao = env ? `Enviada à consorciada ${dm(dataEnvio(n) || '')}` : `<span class="${dif < 0 ? 'late' : ''}">Prazo de envio ${dm(D)}${dif < 0 ? `, vencido há ${plural(-dif, 'dia')}` : dif <= 7 ? `, faltam ${plural(dif, 'dia')}` : ''}</span>`;
+  let corpo;
+  if (t === 'envios') corpo = `<div class="card"><div class="ch"><h2>Envios à consorciada</h2><span class="c">${plural(n.rodadas.length, 'rodada')}</span></div>
+      ${n.rodadas.length ? n.rodadas.map((r, i) => rowRodada(n, r, i)).join('') : `<div class="empty">Os envios aparecem aqui quando a ND passa para "${esc((ord.find(e => e.papel === 'resposta') || {}).nome || 'enviada')}".</div>`}</div>`;
+  else if (t === 'notas') corpo = `<div class="card"><div class="ch"><h2>Anotações</h2><span class="c">${nNotas || ''}</span></div>${boxNota(n.id)}${listaNotas(n.notas, n.id) || ''}</div>`;
+  else if (t === 'hist') corpo = `<div class="card"><div class="ch"><h2>Histórico de etapas</h2><span class="c">clique para corrigir a data</span></div>
+      ${n.hist.length ? `<div class="tw"><table><tbody>${[...n.hist].reverse().map(h => `<tr class="cl" data-act="editHist" data-id="${n.id}|${h.id}"><td class="nw num muted">${dmh(h.em)}</td><td>${esc(etNome(h.etapa))}${h.obs ? `<div class="muted" style="font-size:12px">${esc(h.obs)}</div>` : ''}</td><td class="nw muted hide-m" style="text-align:right">${h.por ? esc(primeiro(h.por)) : ''}</td></tr>`).join('')}</tbody></table></div>` : `<div class="empty">Sem registros.</div>`}</div>`;
+  else corpo = `<div class="card"><div class="ch"><h2>Checklist</h2><span class="c">${tot ? `${ok} de ${tot} concluídos` : ''}</span><div class="sp"></div><button class="btn sm" data-act="addItem" data-id="${n.id}">${ico('plus')}Item</button></div>
+      ${tot ? `<div class="tw"><table><thead><tr><th>Item</th><th>Status</th><th class="hide-m">Atualizado</th><th class="hide-m">Observação</th></tr></thead><tbody>${n.itens.map(it => rowItem(n, it)).join('')}</tbody></table></div>`
+        : `<div class="empty">Nenhum item. Adicione as categorias desta ND.</div>`}</div>`;
+  const logND = S.log.filter(x => x.ref === n.id).sort((a, b) => b.em.localeCompare(a.em)).slice(0, 30);
+  return `<button class="back" data-act="voltar">${ico('left')}Voltar</button>
+  <div class="ph"><div><h1>${esc(ndTitulo(n))}</h1><p>${esc(o.consorcio || o.consorciada || '')}${o.consorcio || o.consorciada ? ' · ' : ''}competência ${nomeMes(n.comp)} · ${situacao}${sr ? ` · <span class="late">sem resposta há ${plural(sr, 'dia útil', 'dias úteis')}</span>` : ''}</p></div><div class="sp"></div>
+    <div class="acts"><button class="btn" data-act="editND" data-id="${n.id}">Editar</button>${prox.map(b => `<button class="btn ${b.cls}" data-act="irEtapa" data-id="${n.id}|${b.id}">${esc(b.nome)}</button>`).join('')}</div></div>
+  <div class="steps">${passos}</div>
+  <div class="tabs">${[['check', 'Checklist', tot ? `${ok}/${tot}` : ''], ['envios', 'Envios e correções', n.rodadas.length || ''], ['notas', 'Anotações', nNotas || ''], ['hist', 'Histórico', '']].map(([k, nome, c]) => `<button class="${t === k ? 'on' : ''}" data-act="ndTab" data-id="${k}">${nome} <span class="muted">${c}</span></button>`).join('')}</div>
+  <div class="grid2">
+    <div class="stack">${corpo}</div>
+    <div class="stack">
+      <div class="card"><div class="ch"><h2>Detalhes</h2><div class="sp"></div><button class="btn ghost sm" data-act="editND" data-id="${n.id}">Editar</button></div>
+        <dl class="meta">
+          <div><dt>Responsável</dt><dd style="display:flex;align-items:center;gap:6px">${avatar(respND(n), 'sm')}${esc(nomeU(respND(n)))}</dd></div>
+          <div><dt>Prazo de envio</dt><dd class="num">${dmy(D)}</dd></div>
+          <div><dt>Consorciada</dt><dd>${esc(o.consorciada || '—')}</dd></div>
+          <div><dt>Participação Versátil</dt><dd class="num">${o.pct ? esc(o.pct) + '%' : '—'}</dd></div>
+          ${o.contato && (o.contato.nome || o.contato.email || o.contato.tel) ? `<div class="w"><dt>Contato</dt><dd>${esc(o.contato.nome || '')}${o.contato.email ? ` · <a href="mailto:${esc(o.contato.email)}">${esc(o.contato.email)}</a>` : ''}${o.contato.tel ? ` · <a href="tel:${esc(o.contato.tel.replace(/[^\d+]/g, ''))}">${esc(o.contato.tel)}</a>` : ''}</dd></div>` : ''}
+        </dl></div>
+      <div class="card"><div class="ch"><h2>Atividade</h2></div>
+        ${logND.length ? `<div class="tl">${logND.map(x => `<div class="e"><i class="d"></i><div><b>${esc(primeiro(x.por))}</b> ${esc(x.txt)}<br><span>${dmh(x.em)}</span></div></div>`).join('')}</div>` : `<div class="empty">Nada registrado ainda.</div>`}</div>
+    </div>
+  </div>`;
+}
+function rowItem(n, it) {
+  const h = todayStr(), late = itemAtrasado(it, h);
+  let quandoTxt = '—', obs = '';
+  if (it.st === 'sol' && it.solEm) quandoTxt = dm(it.solEm);
+  if (it.st === 'rec' && it.recEm) quandoTxt = dm(it.recEm);
+  if (it.st === 'lan' && it.lanEm) quandoTxt = dm(it.lanEm);
+  if (it.st === 'sol') obs = `<span class="${late ? 'late' : ''}">Solicitado${it.solPara ? ' a ' + esc(it.solPara) : ''}${late ? ` · há ${plural(uteisEntre(it.solEm, h), 'dia útil', 'dias úteis')}` : ''}</span>`;
+  const nn = (it.notas || []).length, nt = (it.notas || []).filter(x => x.tarefa && !x.feito).length;
+  const ult = (it.notas || []).slice(-1)[0];
+  if (!obs && ult) obs = esc(ult.txt.length > 60 ? ult.txt.slice(0, 58) + '…' : ult.txt);
+  if (nn > 1 || nt) obs += `<span class="muted"> ${obs ? '· ' : ''}${plural(nn, 'anotação', 'anotações')}${nt ? ` · ${plural(nt, 'tarefa')}` : ''}</span>`;
+  return `<tr class="cl" data-act="abrirItem" data-id="${n.id}|${it.id}"><td>${esc(it.nome)}</td><td>${pillSt(it.st)}</td><td class="hide-m muted num nw">${quandoTxt}</td><td class="hide-m muted" style="font-size:12.5px">${obs || '—'}</td></tr>`;
+}
+function rowRodada(n, r, i) {
+  const res = r.res === 'correcao' ? `<span class="pill bad"><i></i>Correção pedida ${dm(r.resp)}</span>` : r.res === 'ok' ? `<span class="pill ok"><i></i>Aprovada ${dm(r.resp)}</span>` : `<span class="pill info"><i></i>Aguardando resposta</span>`;
+  return `<button class="rod" data-act="editRodada" data-id="${n.id}|${r.id}"><div class="rh"><b>${i + 1}º envio</b>${res}</div>
+    <div class="rs">${r.env ? `Enviada ${dmh(r.env)}` : 'Data de envio não registrada'}${r.env && r.resp ? ` · resposta em ${plural(uteisEntre(r.env.slice(0, 10), r.resp.slice(0, 10)), 'dia útil', 'dias úteis')}` : ''}</div>
+    ${r.pedido ? `<div class="rq">${esc(r.pedido)}</div>` : ''}</button>`;
+}
+function boxNota(ctx) {
+  return `<div class="addnota"><textarea id="nTxt-${ctx}" placeholder="Escreva uma anotação. Ex.: falar com o Fulano sobre a massa"></textarea>
+    <div class="ar"><label><input type="checkbox" class="tg" id="nTar-${ctx}" data-tg="${ctx}">É tarefa</label><input type="date" id="nData-${ctx}" aria-label="Data da tarefa" hidden><span class="sp"></span><button class="btn sm pri" data-act="addNota" data-id="${ctx}">Salvar</button></div></div>`;
+}
+function listaNotas(arr, ctx) {
+  if (!arr || !arr.length) return '';
+  const h = todayStr();
+  const ord = [...arr].sort((a, b) => (a.tarefa && !a.feito ? 0 : 1) - (b.tarefa && !b.feito ? 0 : 1) || (b.em || '').localeCompare(a.em || ''));
+  return `<div class="tasks">${ord.map(x => {
+    const late = x.tarefa && !x.feito && x.data && x.data < h;
+    return `<div class="t">${x.tarefa ? `<button class="ck ${x.feito ? 'on' : ''}" data-act="notaFeito" data-id="${ctx}|${x.id}" aria-label="Concluir"></button>` : `<span style="width:16px;display:grid;place-items:center;margin-top:7px"><i style="width:5px;height:5px;border-radius:50%;background:var(--mute)"></i></span>`}
+      <div class="tx" data-act="editNota" data-id="${ctx}|${x.id}"><b class="${x.feito ? 'feito' : ''}" style="font-weight:400">${esc(x.txt)}</b>
+      <span>${x.por ? esc(primeiro(x.por)) + ' · ' : ''}${dmh(x.em)}${x.tarefa && x.data ? ` · <span class="${late ? 'late' : ''}">${late ? 'atrasada, ' : ''}para ${quando(x.data)}${x.hora ? ' às ' + x.hora : ''}</span>` : ''}${x.feito && x.feitoEm ? ` · feita ${dm(x.feitoEm)}` : ''}</span></div></div>`;
+  }).join('')}</div>`;
+}
+
+/* ---------- NDs recebidas ---------- */
+function vRecebidas() {
+  let l = [...S.recs];
+  if (ui.recF === 'abertas') l = recsAbertas();
+  else if (ui.recF === 'fin') l = l.filter(r => r.st === 'fin');
+  l.sort((a, b) => ui.recF === 'abertas' ? recData(a).localeCompare(recData(b)) : recData(b).localeCompare(recData(a)));
+  return `<div class="ph"><div><h1>NDs recebidas</h1><p>NDs que as consorciadas enviam para a Versátil.</p></div><div class="sp"></div>
+    <div class="acts"><button class="btn pri" data-act="novaRec">${ico('plus')}Registrar recebida</button></div></div>
+  <div class="card"><div class="ch"><div class="seg">${[['abertas', 'Em andamento'], ['fin', 'Enviadas ao financeiro'], ['todas', 'Todas']].map(([k, t]) => `<button class="${ui.recF === k ? 'on' : ''}" data-act="recF" data-id="${k}">${t}</button>`).join('')}</div></div>
+    ${l.length ? tabelaRecs(l.slice(0, 300)) : `<div class="empty">${S.recs.length ? 'Nada neste filtro.' : 'Nenhuma ND recebida registrada.'}</div>`}</div>`;
+}
+function tabelaRecs(l) {
+  return `<div class="tw"><table><thead><tr><th>Obra</th><th>ND</th><th>Competência</th><th>Situação</th><th class="hide-m">Recebida</th><th class="hide-m">Revisões</th><th class="hide-m">Última mudança</th></tr></thead>
+  <tbody>${l.map(r => { const o = obra(r.obra), u = recUlt(r), p = recParada(r), rev = r.hist.filter(h => h.st === 'revisao').length;
+    return `<tr class="cl" data-act="abrirRec" data-id="${r.id}"><td class="ob"><b>${esc(obraNome(o))}</b><span>${esc(o ? o.consorciada || '' : '')}</span></td><td class="mono">${r.num ? 'ND ' + esc(r.num) : '—'}</td><td class="nw">${mesCurto(r.comp)}</td>
+    <td>${pillRec(r.st)}${p && p.dias ? `<div class="flag">Parada há ${plural(p.dias, 'dia útil', 'dias úteis')}</div>` : ''}</td><td class="hide-m muted nw">${dm(r.receb)}</td><td class="hide-m num">${rev || '—'}</td><td class="hide-m muted nw">${u ? dm(u.em) : '—'}${u && u.por ? ' · ' + esc(primeiro(u.por)) : ''}</td></tr>`; }).join('')}</tbody></table></div>`;
+}
+
+/* ---------- Obras ---------- */
+function vObras() {
+  const obras = obrasOrd(), comp = compPadrao();
+  return `<div class="ph"><div><h1>Obras</h1><p>Obras em consórcio e as categorias cobradas em cada uma.</p></div><div class="sp"></div>
+    <div class="acts"><button class="btn pri" data-act="novaObra">${ico('plus')}Nova obra</button></div></div>
+  <div class="card">${obras.length ? `<div class="tw"><table><thead><tr><th>Obra</th><th class="hide-m">Consorciada</th><th class="hide-m">Participação</th><th>ND de ${MESES[+comp.slice(5) - 1]}</th><th class="hide-m">Categorias</th></tr></thead>
+    <tbody>${obras.map(o => { const n = ndDe(o.id, comp), ult = ndsObra(o.id)[0];
+      return `<tr class="cl" data-act="abrirObra" data-id="${o.id}"><td class="ob"><b>${esc(obraNome(o))}</b><span>${esc(o.consorcio || '')}</span></td><td class="hide-m">${esc(o.consorciada || '—')}</td><td class="hide-m num">${o.pct ? esc(o.pct) + '%' : '—'}</td>
+      <td>${n ? `<span class="mono">ND ${esc(n.num)}</span> ${pillEt(n.etapa)}` : `<span class="muted">${ult ? `Última: ND ${esc(ult.num)} (${mesCurto(ult.comp)})` : 'Nenhuma ND'}</span>`}</td><td class="hide-m num">${o.cats.length}</td></tr>`; }).join('')}</tbody></table></div>`
+    : `<div class="empty">Nenhuma obra cadastrada.<br><button class="btn pri" data-act="novaObra">Cadastrar obra</button></div>`}</div>`;
+}
+function vObra(o) {
+  const lista = ndsObra(o.id), ct = o.contato || {}, recs = S.recs.filter(r => r.obra === o.id).sort((a, b) => b.comp.localeCompare(a.comp));
+  return `<button class="back" data-act="voltar">${ico('left')}Voltar</button>
+  <div class="ph"><div><h1>${esc(obraNome(o))}</h1><p>${esc(o.consorcio || '')}</p></div><div class="sp"></div>
+    <div class="acts"><button class="btn" data-act="editObra" data-id="${o.id}">Editar</button><button class="btn pri" data-act="novaND" data-id="${o.id}">${ico('plus')}Nova ND</button></div></div>
+  <div class="grid2">
+    <div class="stack">
+      <div class="card"><div class="ch"><h2>Notas de débito</h2><span class="c">${lista.length || ''}</span></div>
+        ${lista.length ? `<div class="tw"><table><thead><tr><th>ND</th><th>Competência</th><th>Etapa</th><th class="hide-m">Enviada</th><th class="hide-m">Financeiro</th><th class="hide-m">Correções</th></tr></thead><tbody>${lista.map(n => {
+          const env = dataEnvio(n), fimH = [...n.hist].reverse().find(h => papel(h.etapa) === 'fim'), corr = n.rodadas.filter(r => r.res === 'correcao').length;
+          return `<tr class="cl" data-act="abrirND" data-id="${n.id}"><td class="mono">ND ${esc(n.num)}</td><td class="nw">${mesCurto(n.comp)}</td><td>${pillEt(n.etapa)}</td><td class="hide-m muted nw">${env ? dm(env) : '—'}</td><td class="hide-m muted nw">${fimH ? dm(fimH.em) : '—'}</td><td class="hide-m num">${corr || '—'}</td></tr>`; }).join('')}</tbody></table></div>`
+          : `<div class="empty">Nenhuma ND desta obra ainda.</div>`}</div>
+      ${recs.length ? `<div class="card"><div class="ch"><h2>Recebidas da consorciada</h2><span class="c">${recs.length}</span></div>${tabelaRecs(recs)}</div>` : ''}
+    </div>
+    <div class="stack">
+      <div class="card"><div class="ch"><h2>Dados da obra</h2></div><dl class="meta">
+        <div class="w"><dt>Consórcio</dt><dd>${esc(o.consorcio || '—')}</dd></div>
+        <div><dt>Consorciada</dt><dd>${esc(o.consorciada || '—')}</dd></div>
+        <div><dt>Participação Versátil</dt><dd>${o.pct ? esc(o.pct) + '%' : '—'}</dd></div>
+        <div><dt>Contato</dt><dd>${esc(ct.nome || '—')}</dd></div>
+        <div><dt>Próxima ND</dt><dd class="num">nº ${proxNum(o)}</dd></div>
+        ${ct.email ? `<div class="w"><dt>E-mail</dt><dd><a href="mailto:${esc(ct.email)}">${esc(ct.email)}</a></dd></div>` : ''}
+        ${ct.tel ? `<div class="w"><dt>Telefone</dt><dd><a href="tel:${esc(ct.tel.replace(/[^\d+]/g, ''))}">${esc(ct.tel)}</a></dd></div>` : ''}
+      </dl></div>
+      <div class="card"><div class="ch"><h2>Categorias</h2><span class="c">viram o checklist de cada ND</span></div>
+        ${o.cats.length ? `<div class="tags">${o.cats.map(c => `<span class="tag">${esc(c.nome)}</span>`).join('')}</div>` : `<div class="empty">Nenhuma categoria. Edite a obra para adicionar.</div>`}</div>
+    </div>
+  </div>`;
+}
+function proxNum(o) {
+  const nums = ndsObra(o.id).map(n => +n.num).filter(x => x > 0);
+  const m = nums.length ? Math.max(...nums) + 1 : 1;
+  return Math.max(m, +o.prox || 0) || 1;
+}
+
+/* ---------- Tarefas ---------- */
+function vTarefas() {
+  const h = todayStr(), todas = todasTarefas().sort(ordTar), ab = todas.filter(x => !x.t.feito);
+  const grupos = [['Atrasadas', ab.filter(x => x.t.data && x.t.data < h)], ['Hoje', ab.filter(x => x.t.data === h)], ['Próximos dias', ab.filter(x => x.t.data && x.t.data > h)], ['Sem data', ab.filter(x => !x.t.data)]];
+  const feitas = todas.filter(x => x.t.feito).sort((a, b) => (b.t.feitoEm || '').localeCompare(a.t.feitoEm || ''));
+  return `<div class="ph"><div><h1>Tarefas</h1><p>Anotações marcadas como tarefa em qualquer ND.</p></div><div class="sp"></div>
+    <div class="acts"><button class="btn pri" data-act="novaNota">${ico('plus')}Nova tarefa</button></div></div>
+  <div style="max-width:820px">
+  ${!ab.length ? `<div class="card"><div class="empty">Nenhuma tarefa em aberto.</div></div>` : ''}
+  ${grupos.filter(g => g[1].length).map(([t, l]) => `<div class="secT">${t} · ${l.length}</div><div class="card tasks">${l.map(rowTarefa).join('')}</div>`).join('')}
+  ${feitas.length ? `<div class="secT" style="display:flex;align-items:center;gap:10px">Concluídas · ${feitas.length}<button class="btn ghost sm" data-act="verFeitas">${ui.verFeitas ? 'Ocultar' : 'Mostrar'}</button></div>${ui.verFeitas ? `<div class="card tasks">${feitas.slice(0, 80).map(rowTarefa).join('')}</div>` : ''}` : ''}
+  </div>`;
+}
+
+/* ---------- Busca ---------- */
+function buscar(q) {
+  const t = norm(q).trim(); if (t.length < 2) return [];
+  const has = s => norm(s).includes(t), out = [];
+  for (const o of obrasOrd()) if (has(`obra ${o.num} ${o.consorcio} ${o.consorciada} ${(o.contato || {}).nome} ${(o.contato || {}).email}`))
+    out.push({ g: 'Obras', txt: obraNome(o) + (o.consorcio ? ' · ' + o.consorcio : ''), sub: o.consorciada || '', act: 'abrirObra', id: o.id });
+  const nds = [...S.nds].sort((a, b) => b.comp.localeCompare(a.comp));
+  for (const n of nds) {
+    const ctx = `${ndTitulo(n)} · ${mesCurto(n.comp)}`;
+    if (norm(`nd ${n.num}`) === t || t === norm(n.num)) out.push({ g: 'NDs emitidas', txt: ndTitulo(n), sub: `${nomeMes(n.comp)} · ${etNome(n.etapa)}`, act: 'abrirND', id: n.id });
+    for (const x of n.notas) if (has(x.txt)) out.push({ g: 'Anotações e tarefas', txt: x.txt, sub: `${ctx} · ${dmh(x.em)}${x.tarefa ? (x.feito ? ' · tarefa feita' : ' · tarefa') : ''}`, act: 'abrirND', id: n.id });
+    for (const it of n.itens) {
+      for (const x of it.notas || []) if (has(x.txt)) out.push({ g: 'Anotações e tarefas', txt: x.txt, sub: `${ctx} · ${it.nome} · ${dmh(x.em)}`, act: 'abrirND', id: n.id });
+      if (it.solPara && has(it.solPara)) out.push({ g: 'Documentos solicitados', txt: `${it.nome} solicitado a ${it.solPara}`, sub: `${ctx} · ${dm(it.solEm)}`, act: 'abrirND', id: n.id });
+    }
+    for (const r of n.rodadas) if (r.pedido && has(r.pedido)) out.push({ g: 'Correções pedidas', txt: r.pedido, sub: `${ctx} · ${dm(r.resp)}`, act: 'abrirND', id: n.id });
+  }
+  for (const r of S.recs) {
+    const o = obra(r.obra), ctx = `${obraNome(o)}${r.num ? ' · ND ' + r.num : ''} · ${mesCurto(r.comp)}`;
+    if (r.num && t === norm(r.num)) out.push({ g: 'NDs recebidas', txt: ctx, sub: REC_ST[r.st].nome, act: 'abrirRec', id: r.id });
+    for (const h of r.hist) if (h.obs && has(h.obs)) out.push({ g: 'Revisões pedidas (recebidas)', txt: h.obs, sub: `${ctx} · ${dm(h.em)}`, act: 'abrirRec', id: r.id });
+  }
+  return out;
+}
+function marcar(txt, q) {
+  const t = norm(q).trim(), n = norm(txt), i = n.indexOf(t);
+  if (i < 0 || !t) return esc(txt);
+  return esc(txt.slice(0, i)) + `<mark>${esc(txt.slice(i, i + t.length))}</mark>` + esc(txt.slice(i + t.length));
+}
+function resultadosBusca() {
+  const q = ui.bq || '', res = buscar(q);
+  if (norm(q).trim().length < 2) return `<p class="muted">Busca em obras, números de ND, anotações, tarefas, correções pedidas e documentos solicitados.</p>`;
+  if (!res.length) return `<div class="card"><div class="empty">Nada encontrado para "${esc(q)}".</div></div>`;
+  const grupos = [...new Set(res.map(r => r.g))];
+  return grupos.map(g => {
+    const l = res.filter(r => r.g === g);
+    return `<div class="secT">${g} · ${l.length}</div><div class="card alist">${l.slice(0, 50).map(r => `<button class="a" data-act="${r.act}" data-id="${r.id}"><div style="min-width:0"><b>${marcar(r.txt, q)}</b><span>${esc(r.sub)}</span></div></button>`).join('')}</div>`;
+  }).join('');
+}
+function vBusca() {
+  return `<button class="back" data-act="voltar">${ico('left')}Voltar</button>
+  <div style="max-width:820px"><div class="bigsearch">${ico('search')}<input id="bq" type="search" placeholder="Ex.: massa, Mariana, horas de equipamento, 188" value="${esc(ui.bq || '')}" autocomplete="off"></div>
+  <div id="bres">${resultadosBusca()}</div></div>`;
+}
+
+/* ---------- Indicadores ---------- */
+const media = a => a.length ? a.reduce((x, y) => x + y, 0) / a.length : null;
+const f1 = v => v == null ? '–' : (Math.round(v * 10) / 10).toLocaleString('pt-BR');
+const pct = (a, b) => b ? Math.round(a / b * 100) + '%' : '–';
+const primEnvio = n => { const r = n.rodadas.find(r => r.env); return r ? r.env.slice(0, 10) : null; };
+const dataFim = n => { const h = n.hist.find(h => papel(h.etapa) === 'fim'); return h ? h.em.slice(0, 10) : null; };
+const recEm = (r, st) => { const h = r.hist.find(h => h.st === st); return h ? h.em.slice(0, 10) : null; };
+function statsND(lista) {
+  const env = lista.map(n => ({ n, e: primEnvio(n) })).filter(x => x.e);
+  const rods = lista.flatMap(n => n.rodadas.filter(r => r.env && r.resp));
+  const resolvidas = lista.filter(n => n.rodadas.some(r => r.res));
+  return {
+    qtd: lista.length,
+    diaEnvio: media(env.map(x => diasEntre(addM(x.n.comp, 1) + '-01', x.e) + 1)),
+    noPrazo: env.filter(x => x.e <= prazoData(x.n.comp)).length, nEnv: env.length,
+    resposta: media(rods.map(r => uteisEntre(r.env.slice(0, 10), r.resp.slice(0, 10)))),
+    correcoes: lista.length ? media(lista.map(n => n.rodadas.filter(r => r.res === 'correcao').length)) : null,
+    primeira: resolvidas.filter(n => (n.rodadas.find(r => r.res) || {}).res === 'ok').length, nRes: resolvidas.length,
+    ateFin: media(lista.map(n => [primEnvio(n), dataFim(n)]).filter(([a, b]) => a && b).map(([a, b]) => uteisEntre(a, b))),
+  };
+}
+function statsRec(lista) {
+  return {
+    qtd: lista.length,
+    analise: media(lista.map(r => [r.receb, recEm(r, 'aprovada')]).filter(([a, b]) => a && b).map(([a, b]) => uteisEntre(a, b))),
+    revisoes: lista.length ? media(lista.map(r => r.hist.filter(h => h.st === 'revisao').length)) : null,
+    fin: media(lista.map(r => [recEm(r, 'aprovada'), recEm(r, 'fin')]).filter(([a, b]) => a && b).map(([a, b]) => uteisEntre(a, b))),
+  };
+}
+function vIndicadores() {
+  const per = ui.indPer, de = per ? addM(compPadrao(), -(per - 1)) : '0000-00';
+  const nds = S.nds.filter(n => n.comp >= de), recs = S.recs.filter(r => r.comp >= de);
+  const g = statsND(nds), gr = statsRec(recs);
+  const kpi = (v, l, s = '') => `<div class="kpi"><div class="l">${l}</div><div class="v num">${v}</div>${s ? `<div class="h">${s}</div>` : ''}</div>`;
+  const obras = obrasOrd();
+  const lND = obras.map(o => ({ o, s: statsND(nds.filter(n => n.obra === o.id)) })).filter(x => x.s.qtd);
+  const lRec = obras.map(o => ({ o, s: statsRec(recs.filter(r => r.obra === o.id)) })).filter(x => x.s.qtd);
+  return `<div class="ph"><div><h1>Indicadores</h1><p>Tempos e qualidade do processo. "d.u." = dias úteis.</p></div><div class="sp"></div>
+    <div class="acts"><div class="seg">${[[3, '3 meses'], [6, '6 meses'], [12, '12 meses'], [0, 'Tudo']].map(([v, t]) => `<button class="${per === v ? 'on' : ''}" data-act="indPer" data-id="${v}">${t}</button>`).join('')}</div>
+    <button class="btn" data-act="exportarXlsx">Exportar Excel</button></div></div>
+  <div class="secT">NDs emitidas · ${plural(g.qtd, 'ND')}</div>
+  <div class="kpis k5">
+    ${kpi(g.diaEnvio == null ? '–' : 'dia ' + Math.round(g.diaEnvio), 'Dia médio de envio', 'do mês seguinte')}
+    ${kpi(pct(g.noPrazo, g.nEnv), 'Enviadas no prazo', `${g.noPrazo} de ${g.nEnv} até o dia ${cfg().prazoDia}`)}
+    ${kpi(f1(g.resposta), 'Resposta da consorciada', 'd.u. em média')}
+    ${kpi(f1(g.correcoes), 'Correções por ND', `${pct(g.primeira, g.nRes)} aprovadas de primeira`)}
+    ${kpi(f1(g.ateFin), 'Do envio ao financeiro', 'd.u. em média')}
+  </div>
+  ${lND.length ? `<div class="card" style="margin-bottom:20px"><div class="tw"><table><thead><tr><th>Obra</th><th>NDs</th><th>Dia de envio</th><th>No prazo</th><th>Resposta</th><th>Correções/ND</th><th>Envio → financeiro</th></tr></thead><tbody>
+    ${lND.map(({ o, s }) => `<tr class="cl" data-act="abrirObra" data-id="${o.id}"><td class="ob"><b>${esc(obraNome(o))}</b><span>${esc(o.consorciada || '')}</span></td><td class="num">${s.qtd}</td><td class="num">${s.diaEnvio == null ? '–' : Math.round(s.diaEnvio)}</td><td class="num">${pct(s.noPrazo, s.nEnv)}</td><td class="num">${f1(s.resposta)} d.u.</td><td class="num">${f1(s.correcoes)}</td><td class="num">${f1(s.ateFin)} d.u.</td></tr>`).join('')}
+  </tbody></table></div></div>` : ''}
+  <div class="secT">NDs recebidas · ${plural(gr.qtd, 'ND')}</div>
+  <div class="kpis k3">
+    ${kpi(f1(gr.analise), 'Da chegada à aprovação', 'd.u. em média')}
+    ${kpi(f1(gr.revisoes), 'Revisões por ND', 'pedidas pela Versátil')}
+    ${kpi(f1(gr.fin), 'Da aprovação ao financeiro', 'd.u. em média')}
+  </div>
+  ${lRec.length ? `<div class="card"><div class="tw"><table><thead><tr><th>Obra</th><th>NDs</th><th>Até aprovar</th><th>Revisões/ND</th><th>Até o financeiro</th></tr></thead><tbody>
+    ${lRec.map(({ o, s }) => `<tr class="cl" data-act="abrirObra" data-id="${o.id}"><td class="ob"><b>${esc(obraNome(o))}</b><span>${esc(o.consorciada || '')}</span></td><td class="num">${s.qtd}</td><td class="num">${f1(s.analise)} d.u.</td><td class="num">${f1(s.revisoes)}</td><td class="num">${f1(s.fin)} d.u.</td></tr>`).join('')}
+  </tbody></table></div></div>` : ''}`;
+}
+
+/* ---------- Usuários e cargos (administrador) ---------- */
+function vUsuarios() {
+  const cab = `<div class="ph"><div><h1>Usuários e cargos <span class="badge">ADM</span></h1><p>Só você vê esta área.</p></div><div class="sp"></div>
+    <div class="acts">${ADMK ? `<button class="btn" data-act="travarAdm">${ico('lock')}Travar</button>${ui.admTab === 'usuarios' ? `<button class="btn pri" data-act="novoUser">${ico('plus')}Novo usuário</button>` : ui.admTab === 'cargos' ? `<button class="btn pri" data-act="novoCargo">${ico('plus')}Novo cargo</button>` : ''}` : ''}</div></div>`;
+  if (!ADMK) return cab + `<div class="card" style="max-width:460px"><div class="cb">
+    <h2 style="font-size:14px;font-weight:600;margin-bottom:4px">Desbloquear administração</h2><p class="muted" style="margin-bottom:14px">Digite a senha de administrador. Neste aparelho ela fica lembrada até você travar ou sair.</p>
+    <form data-form="adm"><div class="field"><input id="admSenha" type="password" autocomplete="current-password" placeholder="Senha de administrador"></div><button class="btn pri full" type="submit">Desbloquear</button></form></div></div>`;
+  const tabs = `<div class="tabs">${[['usuarios', 'Usuários', usuarios().length], ['cargos', 'Cargos e avisos', cargos().length], ['ativ', 'Atividade', ''], ['seg', 'Segurança e dados', '']].map(([k, t, c]) => `<button class="${ui.admTab === k ? 'on' : ''}" data-act="admTab" data-id="${k}">${t} <span class="muted">${c}</span></button>`).join('')}</div>`;
+  const aviso = DIR_INVALIDO ? `<div class="note bad">Alguém tentou alterar a lista de usuários sem a sua senha de administrador. A alteração foi ignorada. <br><button class="btn sm" data-act="reassinar">Regravar a lista válida</button></div>` : '';
+  let corpo = '';
+  if (ui.admTab === 'cargos') {
+    const cs = cargos();
+    corpo = `<div class="card"><div class="ch"><h2>Avisos por cargo</h2><span class="c">quem recebe cada notificação no celular</span></div>
+      <div class="tw"><table class="mx"><thead><tr><th>Aviso</th>${cs.map(c => `<th><button data-act="editCargo" data-id="${c.id}" title="Renomear ou excluir" style="color:var(--ink2);font-weight:500">${esc(c.nome)}</button></th>`).join('')}</tr></thead>
+      <tbody>${AVISOS.map(([k, t]) => `<tr><td>${t}</td>${cs.map(c => `<td><input type="checkbox" class="tg" data-aviso="${c.id}|${k}" ${c.avisos && c.avisos[k] ? 'checked' : ''}></td>`).join('')}</tr>`).join('')}
+      <tr><td class="muted">Pessoas no cargo</td>${cs.map(c => `<td class="muted num">${ativos().filter(u => u.cargo === c.id).length}</td>`).join('')}</tr></tbody></table></div></div>
+      <p class="muted" style="margin-top:10px;font-size:12.5px">Cada pessoa ativa os avisos no próprio celular, em Ajustes. Os horários dos resumos ficam em Ajustes › Prazos e avisos.</p>`;
+  } else if (ui.admTab === 'ativ') {
+    const l = [...S.log].sort((a, b) => b.em.localeCompare(a.em)).slice(0, 300);
+    corpo = `<div class="card"><div class="ch"><h2>Atividade recente</h2><span class="c">últimos ${l.length} registros</span></div>
+      ${l.length ? `<div class="tw"><table><thead><tr><th>Quando</th><th>Quem</th><th>O quê</th></tr></thead><tbody>${l.map(x => { const n = x.ref && nd(x.ref);
+        return `<tr ${n ? `class="cl" data-act="abrirND" data-id="${n.id}"` : ''}><td class="nw muted num">${dmh(x.em)}</td><td class="nw"><span style="display:inline-flex;align-items:center;gap:6px">${avatar(x.por, 'sm')}${esc(primeiro(x.por))}</span></td><td>${n ? `<b style="font-weight:500">${esc(ndTitulo(n))}</b> · ` : ''}${esc(x.txt)}</td></tr>`; }).join('')}</tbody></table></div>` : `<div class="empty">Nada registrado.</div>`}</div>`;
+  } else if (ui.admTab === 'seg') {
+    corpo = `<div style="max-width:820px">
+      <div class="dz"><div style="flex:1"><h3>Trocar senha da equipe</h3><p>Cifra todos os dados de novo com uma senha nova e apaga a cópia da senha antiga. Quem foi removido perde o acesso de vez. Os demais entram com a senha nova.</p></div><button class="btn red" data-act="formTrocarSenha">${ico('key')}Trocar senha</button></div>
+      <div class="dz neu"><div style="flex:1"><h3>Trazer dados da v1</h3><p>Copia obras, NDs, NDs recebidas e ajustes do app antigo, usando a senha de sincronização da v1. Também aceita um arquivo de backup.</p></div><button class="btn" data-act="formV1">Importar da v1</button></div>
+      <div class="dz neu"><div style="flex:1"><h3>Senha de administrador</h3><p>Troque a senha que protege esta área.</p></div><button class="btn" data-act="formSenhaAdm">Trocar</button></div>
+    </div>`;
+  } else {
+    const l = [...usuarios()].sort((a, b) => (a.removido ? 1 : 0) - (b.removido ? 1 : 0) || (b.admin ? 1 : 0) - (a.admin ? 1 : 0) || a.nome.localeCompare(b.nome));
+    const pend = pendentes();
+    corpo = `${pend.length ? `<div class="note warn">${pend.map(u => `<div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:2px 0"><span style="flex:1"><b>${esc(u.nome)}</b> entrou pela primeira vez (${esc((pedido(u.id) || {}).aparelho || 'aparelho')}, ${relativo((pedido(u.id) || {}).em)}) e aguarda aprovação.</span><button class="btn sm" data-act="recusar" data-id="${u.id}">Recusar</button><button class="btn sm pri" data-act="aprovar" data-id="${u.id}">Aprovar</button></div>`).join('')}</div>` : ''}
+      <div class="card"><div class="tw"><table><thead><tr><th>Usuário</th><th>Cargo</th><th class="hide-m">Último acesso</th><th>Status</th><th></th></tr></thead><tbody>
+      ${l.map(u => { const s = statusU(u), c = cargo(u.cargo);
+        return `<tr><td><div style="display:flex;gap:10px;align-items:center">${avatar(u.id)}<div class="ob"><b>${esc(u.nome)}</b><span class="mono">${esc(u.login)}</span></div></div></td><td>${esc(c ? c.nome : '—')}</td>
+        <td class="hide-m muted nw">${u.id === EU.uid ? 'agora' : relativo((acesso(u.id) || {}).em)}</td><td><span class="pill ${s.c}"><i></i>${s.t}</span></td>
+        <td style="text-align:right">${s.t === 'Pediu acesso' ? `<button class="btn sm pri" data-act="aprovar" data-id="${u.id}">Aprovar</button> ` : ''}<button class="btn ghost sm" data-act="editUser" data-id="${u.id}">Editar</button></td></tr>`; }).join('')}
+      </tbody></table></div></div>
+      <p class="muted" style="margin-top:10px;font-size:12.5px">Para incluir alguém: crie o usuário, passe o login e a senha da equipe. No primeiro acesso, aparece aqui para você aprovar.</p>`;
+  }
+  return cab + tabs + aviso + corpo;
+}
+
+/* ---------- Ajustes ---------- */
+function vAjustes() {
+  const c = cfg(), ord = etapas(), ano = +todayStr().slice(0, 4), u = eu(), cg = cargo(u.cargo);
+  const fer = [...feriados(ano).entries(), ...feriados(ano + 1).entries()].filter(([d]) => d >= todayStr()).sort((a, b) => a[0].localeCompare(b[0]));
+  const num = (k, min, max) => `<input type="number" inputmode="numeric" min="${min}" max="${max}" data-cfg="${k}" value="${c[k]}">`;
+  const meus = S.subs.filter(x => x.uid === EU.uid), aqui = localStorage.getItem(MEU_EP), temAqui = meus.some(x => x.ep === aqui);
+  let estado = '';
+  if (!pushOk()) estado = ehIOS && !standalone() ? 'No iPhone, abra o app pelo ícone na Tela de Início para ativar as notificações (Compartilhar › Adicionar à Tela de Início).' : 'Este navegador não aceita notificações.';
+  else if (Notification.permission === 'denied') estado = 'Notificações bloqueadas neste aparelho. Libere nos ajustes do sistema.';
+  const recebe = cg ? AVISOS.filter(([k]) => cg.avisos && cg.avisos[k]).map(([, t]) => t.replace(/^\S+/, w => w === 'ND' ? w : w.toLowerCase())) : [];
+  return `<div class="ph"><div><h1>Ajustes</h1><p>Valem para toda a equipe, exceto as notificações, que são de cada aparelho.</p></div></div>
+  <div class="grid2 eq">
+    <div class="stack">
+      <div class="card"><div class="ch"><h2>Etapas da ND</h2><div class="sp"></div><button class="btn sm" data-act="novaEtapa">${ico('plus')}Etapa</button></div>
+        <div class="rows">${ord.map((e, i) => `<div class="r"><span style="cursor:pointer" data-act="editEtapa" data-id="${e.id}">${i + 1}. ${esc(e.nome)}<small>${PAPEIS.find(p => p.id === (e.papel || '')).nome}</small></span>
+          <button class="mv" data-act="etMv" data-id="${e.id}|-1" ${i === 0 ? 'disabled' : ''} aria-label="Subir">↑</button><button class="mv" data-act="etMv" data-id="${e.id}|1" ${i === ord.length - 1 ? 'disabled' : ''} aria-label="Descer">↓</button></div>`).join('')}</div></div>
+      <div class="card"><div class="ch"><h2>Prazos e avisos</h2></div><div class="rows">
+        <div class="r"><span>Enviar à consorciada até o dia</span>${num('prazoDia', 1, 28)}</div>
+        <div class="r"><span>Avisar quantos dias antes do prazo</span>${num('avisoDias', 0, 20)}</div>
+        <div class="r"><span>Consorciada sem resposta após<small>dias úteis</small></span>${num('respDias', 1, 30)}</div>
+        <div class="r"><span>Documento não recebido após<small>dias úteis</small></span>${num('docDias', 1, 30)}</div>
+        <div class="r"><span>ND recebida parada após<small>dias úteis</small></span>${num('recDias', 1, 30)}</div>
+        <div class="r"><span>Horário dos avisos</span><input type="time" data-cfg="alertaHora" value="${c.alertaHora}"></div>
+        <div class="r"><span>Resumo diário<small>dias úteis</small></span><input type="time" data-cfg="diarioHora" value="${c.diarioHora}"></div>
+        <div class="r"><span>Resumo semanal</span><select data-cfg="semDia">${SEMANA.map((s, i) => `<option value="${i}" ${+c.semDia === i ? 'selected' : ''}>${s}</option>`).join('')}</select><input type="time" data-cfg="semHora" value="${c.semHora}"></div>
+      </div></div>
+      <div class="card"><div class="ch"><h2>Dias úteis</h2></div><div class="rows">
+        <div class="r"><span>Carnaval é folga</span><input type="checkbox" class="tg" data-cfgc="carnaval" ${c.carnaval ? 'checked' : ''}></div>
+        <div class="r"><span>Próximos feriados e folgas</span><button class="btn sm" data-act="verFer">${ui.verFer ? 'Ocultar' : `Ver (${fer.length})`}</button><button class="btn sm" data-act="novaFolga">${ico('plus')}Folga extra</button></div>
+        ${ui.verFer ? fer.map(([d, n]) => { const ex = (c.extras || []).find(x => x.data === d); return `<div class="r"><span>${esc(n)}<small>${SEMANA[dow(d)]}, ${dmy(d)}</small></span>${ex ? `<button class="btn sm danger" data-act="remFolga" data-id="${ex.id}">Remover</button>` : ''}</div>`; }).join('') : ''}
+      </div></div>
+      <p class="muted" style="font-size:12.5px">Já considera os feriados nacionais, o estadual de 9 de julho e os municipais de Santo André (8 de abril, Paixão de Cristo e Corpus Christi).</p>
+    </div>
+    <div class="stack">
+      <div class="card"><div class="ch"><h2>Notificações neste aparelho</h2></div><div class="cb">
+        ${estado ? `<div class="note">${estado}</div>` : ''}
+        <p class="muted" style="margin-bottom:12px;font-size:12.5px">${cg ? `Pelo seu cargo (${esc(cg.nome)}), você recebe: ${recebe.length ? recebe.join(', ') : 'nenhum aviso'}.` : ''}</p>
+        ${pushOk() && !temAqui && Notification.permission !== 'denied' ? `<button class="btn pri" data-act="notifAtivar">Ativar notificações aqui</button>` : ''}
+        ${meus.length ? `<div class="rows" style="margin:10px -16px -14px;border-top:1px solid var(--line)">${meus.map(x => `<div class="r"><span>${esc(x.nome)}${x.ep === aqui ? ' (este)' : ''}<small>recebe desde ${dm(x.desde || nowStr())}</small></span>${x.ep === aqui ? `<button class="btn sm" data-act="notifTeste">Testar</button>` : ''}<button class="btn sm danger" data-act="notifRemover" data-id="${x.id}">Remover</button></div>`).join('')}</div>` : ''}
+      </div></div>
+      <div class="card"><div class="ch"><h2>Sincronização</h2></div><div class="rows">
+        <div class="r"><span>${SY && SY.erro ? `<span class="late">${esc(SY.erro)}</span>` : 'Conectado'}<small>${SY && SY.ult ? `última vez ${dmh(SY.ult)}` : 'ainda não sincronizou'}</small></span><button class="btn sm" data-act="syncAgora">Sincronizar</button></div>
+      </div></div>
+      <div class="card"><div class="ch"><h2>Relatórios e backup</h2></div><div class="rows">
+        <div class="r"><span>Planilha Excel<small>NDs emitidas, recebidas e tarefas</small></span><button class="btn sm" data-act="exportarXlsx">Exportar</button></div>
+        <div class="r"><span>Backup em arquivo<small>${S.ultimoBackup ? `último neste aparelho em ${dmy(S.ultimoBackup)}` : 'cópia completa em JSON'}</small></span><button class="btn sm" data-act="exportar">Exportar</button></div>
+      </div></div>
+      <div class="card"><div class="ch"><h2>Sua conta</h2></div><div class="rows">
+        <div class="r"><span style="display:flex;align-items:center;gap:10px">${avatar(u.id)}<span>${esc(u.nome)}<small>${esc(u.login)} · ${esc(cg ? cg.nome : '')}</small></span></span><button class="btn sm" data-act="sair">${ico('out')}Sair</button></div>
+      </div></div>
+      <p class="muted" style="font-size:12px">NDs · Versátil · versão ${VERSAO}</p>
+    </div>
+  </div>`;
+}
+
+/* =========================================================
+   FOLHAS (formulários)
+   ========================================================= */
+function openSheet(html, onMount) {
+  const aberta = $('.sheet.show');
+  if (aberta) { const y = aberta.scrollTop; aberta.innerHTML = html; aberta.scrollTop = y; onMount && onMount(aberta); return; }
+  $('#layer').innerHTML = `<div class="backdrop" data-act="fechar"></div><div class="sheet" role="dialog" aria-modal="true">${html}</div>`;
+  requestAnimationFrame(() => { $('.backdrop')?.classList.add('show'); $('.sheet')?.classList.add('show'); });
+  onMount && onMount($('.sheet'));
+}
+function closeSheet() {
+  const b = $('.backdrop'), s = $('.sheet'); if (!s) return;
+  b.classList.remove('show'); s.classList.remove('show');
+  setTimeout(() => { if (!$('.sheet.show')) $('#layer').innerHTML = ''; }, 230);
+}
+const val = id => ($('#' + id) || {}).value ?? '';
+const cab = t => `<h3><span>${t}</span><button class="x" data-act="fechar" aria-label="Fechar">${ico('x')}</button></h3>`;
+const foco = id => sh => { if (innerWidth > 860) setTimeout(() => sh.querySelector('#' + id)?.focus(), 80); };
+let CF = null;
+function confirmar(msg, ok, fn, perigo = true) {
+  CF = fn;
+  openSheet(`${cab('Confirmar')}<p style="margin-bottom:18px">${esc(msg)}</p><div class="actions"><button class="btn" data-act="fechar">Cancelar</button><button class="btn ${perigo ? 'red' : 'pri'}" data-act="cfOk">${esc(ok)}</button></div>`);
+}
+const selUser = (id, sel) => `<select id="${id}">${ativos().filter(u => u.aprovado || u.id === sel).map(u => `<option value="${u.id}" ${u.id === sel ? 'selected' : ''}>${esc(u.nome)}</option>`).join('')}</select>`;
+
+/* ---------- menu "Mais" (celular) ---------- */
+function menuMais() {
+  const it = (act, id, ic, t, x = '') => `<div class="r" data-act="${act}" data-id="${id}" style="cursor:pointer">${ico(ic)}<span>${t}</span>${x}</div>`;
+  const np = souAdm() ? pendentes().length : 0;
+  openSheet(`${cab('Mais')}<div class="lst">
+    ${it('tab', 'obras', 'build', 'Obras')}${it('tab', 'ind', 'chart', 'Indicadores')}${it('abrirBusca', '', 'search', 'Buscar')}
+    ${souAdm() ? it('tab', 'usuarios', 'users', 'Usuários e cargos', np ? `<span class="pill warn"><i></i>${np}</span>` : '') : ''}${it('tab', 'ajustes', 'cog', 'Ajustes')}
+  </div><div class="actions"><button class="btn" data-act="sair">${ico('out')}Sair</button></div>`);
+}
+
+/* ---------- obra ---------- */
+let O = null;
+function formObra(id) {
+  const o = id ? obra(id) : null;
+  O = o ? structuredClone(o) : { id: uid(), num: '', consorcio: '', consorciada: '', pct: '', contato: {}, cats: [], prox: '', novo: true };
+  drawObra();
+}
+function lerObra() {
+  if (!$('#oNum')) return;
+  Object.assign(O, { num: val('oNum').trim(), consorcio: val('oCons').trim(), consorciada: val('oConsd').trim(), pct: val('oPct').trim(), prox: val('oProx').trim() });
+  O.contato = { nome: val('oCNome').trim(), email: val('oCEmail').trim(), tel: val('oCTel').trim() };
+}
+function drawObra() {
+  const o = obra(O.id);
+  openSheet(`${cab(O.novo ? 'Nova obra' : 'Editar obra')}
+    <div class="two"><div class="field"><label for="oNum">Número da obra</label><input id="oNum" inputmode="numeric" value="${esc(O.num)}" placeholder="188"></div>
+    <div class="field"><label for="oPct">% da Versátil</label><input id="oPct" inputmode="decimal" value="${esc(O.pct)}" placeholder="50"></div></div>
+    <div class="field"><label for="oCons">Nome do consórcio</label><input id="oCons" value="${esc(O.consorcio)}"></div>
+    <div class="field"><label for="oConsd">Consorciada</label><input id="oConsd" value="${esc(O.consorciada)}"></div>
+    <div class="field"><label for="oCNome">Contato na consorciada</label><input id="oCNome" value="${esc(O.contato.nome || '')}" placeholder="Nome"></div>
+    <div class="two"><div class="field"><label for="oCEmail">E-mail</label><input id="oCEmail" type="email" autocapitalize="off" value="${esc(O.contato.email || '')}"></div>
+    <div class="field"><label for="oCTel">Telefone</label><input id="oCTel" type="tel" value="${esc(O.contato.tel || '')}"></div></div>
+    <div class="field"><span class="flabel">Categorias cobradas nesta obra</span>
+      ${O.cats.length ? `<div class="lst">${O.cats.map((c, i) => `<div class="r"><span>${esc(c.nome)}</span>
+        <button type="button" class="mv" data-act="oCatMv" data-id="${c.id}" ${i === 0 ? 'disabled' : ''} aria-label="Subir">↑</button><button type="button" class="btn sm danger" data-act="oRemCat" data-id="${c.id}">Remover</button></div>`).join('')}</div>` : ''}
+      <div style="display:flex;gap:8px"><input id="oCat" placeholder="Ex.: Mão de obra, Equipamento, Combustível"><button type="button" class="btn" data-act="oAddCat">Adicionar</button></div>
+      <p class="hint" style="margin:6px 0 0">Separe várias por vírgula. Viram os itens do checklist de cada ND nova.</p></div>
+    <div class="field"><label for="oProx">Número da próxima ND</label><input id="oProx" inputmode="numeric" value="${esc(O.prox || (o ? proxNum(o) : ''))}" placeholder="Ex.: 28"></div>
+    <p class="hint">Depois da primeira ND, o app sugere o número seguinte sozinho.</p>
+    <button class="btn pri full lg" data-act="salvarObra">Salvar</button>
+    ${!O.novo ? `<div style="margin-top:8px"><button class="btn danger full" data-act="excluirObra">Excluir obra</button></div>` : ''}`, O.novo ? foco('oNum') : null);
+}
+function addCatsObra() { val('oCat').split(',').map(x => x.trim()).filter(Boolean).forEach(x => { if (!O.cats.some(c => norm(c.nome) === norm(x))) O.cats.push({ id: uid(), nome: x }); }); }
+
+/* ---------- ND ---------- */
+let N = null;
+function formND(oid, comp, ndId) {
+  const n = ndId ? nd(ndId) : null;
+  if (n) N = { id: n.id, obra: n.obra, comp: n.comp, num: n.num, resp: respND(n), edit: true };
+  else {
+    const o = obra(oid) || obrasOrd().find(x => !ndDe(x.id, comp || compPadrao())) || obrasOrd()[0];
+    if (!o) { toast('Cadastre uma obra primeiro'); return; }
+    N = { obra: o.id, comp: comp || compPadrao(), num: proxNum(o), cats: o.cats.map(c => c.id), resp: (usuarios().find(u => u.admin) || {}).id || EU.uid };
+  }
+  drawND();
+}
+function lerND() { if (!$('#dComp')) return; N.comp = val('dComp') || N.comp; N.num = val('dNum').trim(); N.resp = val('dResp') || N.resp; if ($('#dObra')) N.obra = val('dObra'); }
+function drawND() {
+  const o = obra(N.obra);
+  openSheet(`${cab(N.edit ? 'Editar ND' : 'Nova ND')}
+    ${N.edit ? `<p class="hint" style="margin-top:-8px">${esc(obraNome(o))}</p>` : `<div class="field"><label for="dObra">Obra</label><select id="dObra" data-redraw="nd">${obrasOrd().map(x => `<option value="${x.id}" ${x.id === N.obra ? 'selected' : ''}>${esc(obraNome(x))}${x.consorcio ? ' · ' + esc(x.consorcio) : ''}</option>`).join('')}</select></div>`}
+    <div class="two"><div class="field"><label for="dComp">Competência</label><input id="dComp" type="month" value="${N.comp}"></div>
+    <div class="field"><label for="dNum">Número da ND</label><input id="dNum" inputmode="numeric" value="${esc(N.num)}"></div></div>
+    <div class="field"><label for="dResp">Responsável</label>${selUser('dResp', N.resp)}</div>
+    ${!N.edit ? `<div class="field"><span class="flabel">Itens do checklist</span>
+      ${o && o.cats.length ? `<div class="chips">${o.cats.map(c => `<button type="button" class="chip ${N.cats.includes(c.id) ? 'on' : ''}" data-act="dCat" data-id="${c.id}">${esc(c.nome)}</button>`).join('')}</div>
+      <p class="hint" style="margin:8px 0 0">Desmarque o que não entra neste mês. Dá para adicionar itens avulsos depois.</p>` : `<p class="hint" style="margin:0">Esta obra não tem categorias. Você pode adicionar itens depois, dentro da ND.</p>`}</div>
+      <p class="hint">A ND começa na etapa "${esc(etapas()[0].nome)}".</p>` : ''}
+    <button class="btn pri full lg" data-act="salvarND">${N.edit ? 'Salvar' : 'Criar ND'}</button>
+    ${N.edit ? `<div style="margin-top:8px"><button class="btn danger full" data-act="excluirND">Excluir ND</button></div>` : ''}`);
+}
+
+/* ---------- etapas ---------- */
+function aplicarEtapa(n, eid, em, pedido) {
+  const pAnt = papel(n.etapa), pNovo = papel(eid), r = ultRodada(n);
+  if (pAnt === 'resposta' && r && !r.resp) { r.resp = em; r.res = pNovo === 'correcao' ? 'correcao' : (etIdx(eid) > etIdx(n.etapa) ? 'ok' : null); if (!r.res) { delete r.resp; delete r.res; } }
+  if (pNovo === 'correcao') {
+    const ab = ultRodada(n);
+    if (ab && ab.res === 'correcao' && ab.resp === em) ab.pedido = pedido || '';
+    else n.rodadas.push({ id: uid(), env: null, resp: em, res: 'correcao', pedido: pedido || '' });
+  }
+  if (pNovo === 'resposta') n.rodadas.push({ id: uid(), env: em });
+  if (pNovo === 'fim') n.finAviso = Date.now();
+  n.hist.push({ id: uid(), etapa: eid, em, por: EU.uid, ...(pedido ? { obs: pedido } : {}) });
+  n.etapa = eid;
+  reg(`moveu para "${etNome(eid)}"${pedido ? ': ' + pedido : ''}`, n.id);
+}
+function irEtapa(nid, eid) {
+  const n = nd(nid); if (!n || n.etapa === eid) return;
+  if (papel(eid) === 'correcao') { formCorrecao(nid, eid); return; }
+  const antes = structuredClone(n), nLog = S.log.length;
+  aplicarEtapa(n, eid, nowStr());
+  save(); render();
+  toastAcao(etNome(eid), 'Desfazer', () => { Object.assign(n, antes); S.log.splice(nLog); save(); render(); });
+}
+function formCorrecao(nid, eid) {
+  openSheet(`${cab('Correção solicitada')}
+    <p class="hint" style="margin-top:-8px">${esc(ndTitulo(nd(nid)))}</p>
+    <div class="field"><label for="cPed">O que pediram para corrigir?</label><textarea id="cPed" placeholder="Ex.: ajustar horas de equipamento do dia 12"></textarea></div>
+    <div class="field"><label for="cEm">Quando</label><input id="cEm" type="datetime-local" value="${nowStr()}"></div>
+    <button class="btn pri full lg" data-act="salvarCorrecao" data-id="${nid}|${eid}">Registrar correção</button>`, foco('cPed'));
+}
+function formHist(nid, hid) {
+  const n = nd(nid), h = n && n.hist.find(x => x.id === hid); if (!h) return;
+  openSheet(`${cab(esc(etNome(h.etapa)))}
+    ${h.por ? `<p class="hint" style="margin-top:-8px">Registrado por ${esc(nomeU(h.por))}</p>` : ''}
+    <div class="field"><label for="hEm">Data e hora</label><input id="hEm" type="datetime-local" value="${h.em}"></div>
+    ${h.obs != null ? `<div class="field"><label for="hObs">Observação</label><textarea id="hObs">${esc(h.obs)}</textarea></div>` : ''}
+    <button class="btn pri full lg" data-act="salvarHist" data-id="${nid}|${hid}">Salvar</button>
+    <div style="margin-top:8px"><button class="btn danger full" data-act="excluirHist" data-id="${nid}|${hid}">Apagar registro</button></div>
+    <p class="hint" style="margin-top:12px">Apagar o registro não muda a etapa atual da ND.</p>`);
+}
+function formRodada(nid, rid) {
+  const n = nd(nid), r = n && n.rodadas.find(x => x.id === rid); if (!r) return;
+  openSheet(`${cab(`${n.rodadas.indexOf(r) + 1}º envio`)}
+    <div class="field"><label for="rEnv">Enviada à consorciada em</label><input id="rEnv" type="datetime-local" value="${r.env || ''}"></div>
+    <div class="field"><span class="flabel">Resposta</span><div class="seg">${[['', 'Aguardando'], ['correcao', 'Pediu correção'], ['ok', 'Aprovou']].map(([k, t]) => `<button type="button" class="${(r.res || '') === k ? 'on' : ''}" data-act="rRes" data-id="${nid}|${rid}|${k}">${t}</button>`).join('')}</div></div>
+    ${r.res ? `<div class="field"><label for="rResp">Data da resposta</label><input id="rResp" type="datetime-local" value="${r.resp || ''}"></div>` : ''}
+    ${r.res === 'correcao' ? `<div class="field"><label for="rPed">O que pediram</label><textarea id="rPed">${esc(r.pedido || '')}</textarea></div>` : ''}
+    <button class="btn pri full lg" data-act="salvarRodada" data-id="${nid}|${rid}">Salvar</button>
+    <div style="margin-top:8px"><button class="btn danger full" data-act="excluirRodada" data-id="${nid}|${rid}">Apagar este envio</button></div>`);
+}
+let E = null;
+function formEtapa(id) {
+  const e = id ? etapa(id) : null;
+  E = e ? { ...e } : { id: uid(), nome: '', papel: '', ord: Math.max(0, ...S.etapas.map(x => x.ord)) + 1, novo: true };
+  drawEtapa();
+}
+function drawEtapa() {
+  const uso = S.nds.filter(n => n.etapa === E.id).length;
+  openSheet(`${cab(E.novo ? 'Nova etapa' : 'Editar etapa')}
+    <div class="field"><label for="eNome">Nome</label><input id="eNome" value="${esc(E.nome)}" placeholder="Ex.: Conferência com o engenheiro"></div>
+    <div class="field"><span class="flabel">Tipo</span><div class="seg">${PAPEIS.map(p => `<button type="button" class="${(E.papel || '') === p.id ? 'on' : ''}" data-act="ePapel" data-id="${p.id}">${p.nome}</button>`).join('')}</div></div>
+    <p class="hint" style="margin-top:0">${({ '': 'Etapa comum de andamento.', resposta: 'A ND foi enviada e espera o OK ou a correção. Conta os dias úteis sem resposta e avisa.', correcao: 'Ao entrar nela, o app pergunta o que foi pedido e guarda no histórico de envios.', fim: 'A parte da Versátil terminou. A ND sai das pendências.' })[E.papel || '']}</p>
+    <button class="btn pri full lg" data-act="salvarEtapa">Salvar</button>
+    ${!E.novo ? `<div style="margin-top:8px"><button class="btn danger full" data-act="excluirEtapa" ${uso ? 'disabled' : ''}>Excluir etapa</button></div>${uso ? `<p class="hint" style="margin-top:8px">Não dá para excluir: ${plural(uso, 'ND está', 'NDs estão')} nesta etapa agora.</p>` : ''}` : ''}`, foco('eNome'));
+}
+
+/* ---------- itens do checklist ---------- */
+function formItem(nid, iid) {
+  const n = nd(nid), it = n && n.itens.find(x => x.id === iid); if (!it) return;
+  const nomes = [...new Set(S.nds.flatMap(x => x.itens.map(i => i.solPara)).filter(Boolean))];
+  const ctx = nid + '_' + iid;
+  openSheet(`${cab(esc(it.nome))}
+    <p class="hint" style="margin-top:-8px">${esc(ndTitulo(n))} · ${nomeMes(n.comp)}</p>
+    <div class="field"><span class="flabel">Situação</span><div class="seg">${ST.map(s => `<button type="button" class="${it.st === s.id ? 'on' : ''}" data-act="itSt" data-id="${nid}|${iid}|${s.id}">${s.nome}</button>`).join('')}</div></div>
+    ${it.st === 'sol' ? `<div class="two"><div class="field"><label for="itPara">Solicitado a</label><input id="itPara" list="dlPara" value="${esc(it.solPara || '')}" placeholder="Nome" data-it="${nid}|${iid}"><datalist id="dlPara">${nomes.map(x => `<option value="${esc(x)}">`).join('')}</datalist></div>
+      <div class="field"><label for="itSolEm">Em</label><input id="itSolEm" type="date" value="${it.solEm || todayStr()}" data-it="${nid}|${iid}"></div></div>
+      <p class="hint">Se não chegar em ${plural(cfg().docDias, 'dia útil', 'dias úteis')} (${dm(addUteis(it.solEm || todayStr(), cfg().docDias))}), quem tem esse aviso no cargo é notificado.</p>` : ''}
+    ${it.st === 'rec' ? `<div class="field"><label for="itRecEm">Recebido em</label><input id="itRecEm" type="date" value="${it.recEm || todayStr()}" data-it="${nid}|${iid}"></div>` : ''}
+    ${it.st === 'lan' ? `<div class="field"><label for="itLanEm">Lançado em</label><input id="itLanEm" type="date" value="${it.lanEm || todayStr()}" data-it="${nid}|${iid}"></div>` : ''}
+    <h4>Anotações deste item</h4>
+    ${boxNota(ctx)}
+    ${listaNotas(it.notas, ctx)}
+    <div class="actions" style="margin-top:16px"><button class="btn" data-act="renItem" data-id="${nid}|${iid}">Renomear</button><button class="btn danger" data-act="remItem" data-id="${nid}|${iid}">Remover deste mês</button></div>`);
+}
+function formAddItem(nid) {
+  const n = nd(nid), o = obra(n.obra), falta = (o ? o.cats : []).filter(c => !n.itens.some(i => i.cat === c.id));
+  openSheet(`${cab('Adicionar item')}
+    ${falta.length ? `<div class="field"><span class="flabel">Categorias da obra</span><div class="chips">${falta.map(c => `<button type="button" class="chip" data-act="addItemCat" data-id="${nid}|${c.id}">+ ${esc(c.nome)}</button>`).join('')}</div></div>` : ''}
+    <div class="field"><label for="aiNome">Item avulso (só nesta ND)</label><input id="aiNome" placeholder="Ex.: Reembolso de pedágio"></div>
+    <button class="btn pri full lg" data-act="addItemAvulso" data-id="${nid}">Adicionar</button>`);
+}
+
+/* ---------- anotações ---------- */
+function alvoNotas(ctx) {
+  const [nid, iid] = ctx.split('_'), n = nd(nid); if (!n) return null;
+  if (!iid) return { n, arr: n.notas };
+  const it = n.itens.find(x => x.id === iid); if (!it) return null;
+  it.notas ??= []; return { n, it, arr: it.notas };
+}
+function formNota(ctx, id) {
+  const a = alvoNotas(ctx), x = a && a.arr.find(y => y.id === id); if (!x) return;
+  openSheet(`${cab(x.tarefa ? 'Tarefa' : 'Anotação')}
+    <p class="hint" style="margin-top:-8px">${esc(ndTitulo(a.n))}${a.it ? ' · ' + esc(a.it.nome) : ''}</p>
+    <div class="field"><textarea id="ntTxt">${esc(x.txt)}</textarea></div>
+    <label class="switch"><span>É tarefa</span><input type="checkbox" id="ntTar" ${x.tarefa ? 'checked' : ''}></label>
+    <div class="two" id="ntQuando" ${x.tarefa ? '' : 'hidden'}><div class="field"><label for="ntData">Data</label><input id="ntData" type="date" value="${x.data || ''}"></div>
+    <div class="field"><label for="ntHora">Hora (opcional)</label><input id="ntHora" type="time" value="${x.hora || ''}"></div></div>
+    <p class="hint">${x.por ? `Criada por ${esc(nomeU(x.por))} em ` : 'Criada em '}${dmy(x.em)} às ${(x.em || '').slice(11, 16)}${x.feitoEm ? ` · concluída ${dmy(x.feitoEm)}${x.feitoPor ? ' por ' + esc(primeiro(x.feitoPor)) : ''}` : ''}</p>
+    <button class="btn pri full lg" data-act="salvarNota" data-id="${ctx}|${id}">Salvar</button>
+    <div style="margin-top:8px"><button class="btn danger full" data-act="excluirNota" data-id="${ctx}|${id}">Excluir</button></div>`);
+}
+function formNotaRapida() {
+  const comp = compPadrao(), obras = obrasOrd();
+  const nds = obras.map(o => ndDe(o.id, comp) || ndsObra(o.id)[0]).filter(Boolean);
+  if (!nds.length) { toast('Crie uma ND primeiro'); return; }
+  const atual = ui.view && ui.view.t === 'nd' ? ui.view.id : nds[0].id;
+  if (!nds.some(n => n.id === atual) && nd(atual)) nds.unshift(nd(atual));
+  openSheet(`${cab('Nova anotação')}
+    <div class="field"><label for="qNd">Em qual ND</label><select id="qNd">${nds.map(n => `<option value="${n.id}" ${n.id === atual ? 'selected' : ''}>${esc(ndTitulo(n))} · ${mesCurto(n.comp)}</option>`).join('')}</select></div>
+    <div class="field"><textarea id="qTxt" placeholder="Ex.: falar com o Fulano sobre a massa"></textarea></div>
+    <label class="switch"><span>É tarefa</span><input type="checkbox" id="qTar" checked></label>
+    <div class="two" id="qQuando"><div class="field"><label for="qData">Data</label><input id="qData" type="date" value="${todayStr()}"></div>
+    <div class="field"><label for="qHora">Hora (opcional)</label><input id="qHora" type="time"></div></div>
+    <button class="btn pri full lg" data-act="salvarNotaRapida">Salvar</button>`, foco('qTxt'));
+}
+function novaNota(arr, txt, tarefa, data, hora) {
+  const x = { id: uid(), txt, em: nowStr(), por: EU.uid };
+  if (tarefa) { x.tarefa = true; if (data) x.data = data; if (hora) x.hora = hora; }
+  arr.push(x); return x;
+}
+
+/* ---------- ND recebida ---------- */
+let RC = null;
+function formRec(id) {
+  const r = id ? S.recs.find(x => x.id === id) : null;
+  if (r) RC = { id: r.id, existe: true };
+  else {
+    const o = obrasOrd()[0]; if (!o) { toast('Cadastre uma obra primeiro'); return; }
+    RC = { id: uid(), existe: false, obra: o.id, comp: compPadrao(), num: '', receb: todayStr() };
+  }
+  drawRec();
+}
+function drawRec() {
+  const r = RC.existe ? S.recs.find(x => x.id === RC.id) : RC; if (!r) return;
+  const prox = !RC.existe ? [] : ({ analise: ['revisao', 'aprovada'], revisao: ['analise'], aprovada: ['fin'], fin: [] })[r.st];
+  const rot = { revisao: 'Pedi revisão', aprovada: 'Aprovei', analise: 'Recebi corrigida', fin: 'Enviei ao financeiro' };
+  openSheet(`${cab(RC.existe ? 'ND recebida' : 'Registrar ND recebida')}
+    ${RC.existe ? `<div style="margin:-6px 0 14px">${pillRec(r.st)}</div>` : ''}
+    <div class="field"><label for="rcObra">Obra</label><select id="rcObra">${obrasOrd().map(o => `<option value="${o.id}" ${o.id === r.obra ? 'selected' : ''}>${esc(obraNome(o))}${o.consorciada ? ' · ' + esc(o.consorciada) : ''}</option>`).join('')}</select></div>
+    <div class="two"><div class="field"><label for="rcComp">Competência</label><input id="rcComp" type="month" value="${r.comp}"></div>
+    <div class="field"><label for="rcNum">Número (opcional)</label><input id="rcNum" inputmode="numeric" value="${esc(r.num || '')}"></div></div>
+    <div class="field"><label for="rcReceb">Recebida em</label><input id="rcReceb" type="date" value="${r.receb || todayStr()}"></div>
+    ${RC.existe ? `<button class="btn full" data-act="salvarRec">Salvar dados</button>` : `<button class="btn pri full lg" data-act="salvarRec">Registrar</button>`}
+    ${prox.length ? `<h4>Próximo passo</h4>
+      <div class="two"><div class="field"><label for="rcData">Data</label><input id="rcData" type="date" value="${todayStr()}"></div><div></div></div>
+      ${prox.includes('revisao') ? `<div class="field"><label for="rcObs">O que foi pedido para revisar (opcional)</label><textarea id="rcObs" style="min-height:60px"></textarea></div>` : ''}
+      <div class="actions">${prox.map(st => `<button class="btn ${st === 'revisao' ? '' : 'pri'}" data-act="recPasso" data-id="${st}">${rot[st]}</button>`).join('')}</div>` : ''}
+    ${RC.existe && r.hist.length ? `<h4>Histórico</h4><div class="lst">${[...r.hist].reverse().map(h => `<div class="r"><span>${h.st === 'analise' && h !== r.hist[0] ? 'Recebida corrigida' : esc(REC_ST[h.st].acao)}<small>${dmy(h.em)}${h.por ? ' · ' + esc(primeiro(h.por)) : ''}${h.obs ? ' · ' + esc(h.obs) : ''}</small></span>${h === recUlt(r) && r.hist.length > 1 ? `<button class="btn sm" data-act="recDesfazer" data-id="${h.id}">Desfazer</button>` : ''}</div>`).join('')}</div>` : ''}
+    ${RC.existe ? `<div style="margin-top:12px"><button class="btn danger full" data-act="excluirRec">Excluir</button></div>` : ''}`);
+}
+
+/* ---------- folga extra ---------- */
+function formFolga() {
+  openSheet(`${cab('Folga extra')}
+    <p class="hint" style="margin-top:-8px">Dias que não contam como úteis, além dos feriados. Ex.: emenda, recesso de fim de ano.</p>
+    <div class="two"><div class="field"><label for="fgDe">De</label><input id="fgDe" type="date" value="${todayStr()}"></div><div class="field"><label for="fgAte">Até</label><input id="fgAte" type="date" value="${todayStr()}"></div></div>
+    <div class="field"><label for="fgNome">Motivo</label><input id="fgNome" placeholder="Ex.: Recesso"></div>
+    <button class="btn pri full lg" data-act="salvarFolga">Adicionar</button>`);
+}
+
+/* ---------- administração ---------- */
+let UF = null;
+function formUser(id) {
+  const u = id ? usuario(id) : null;
+  UF = u ? { ...u } : { id: uid(), nome: '', login: '', cargo: (cargos().find(c => c.id !== 'adm') || cargos()[0] || {}).id, novo: true };
+  const souEu = UF.id === EU.uid;
+  openSheet(`${cab(UF.novo ? 'Novo usuário' : 'Editar usuário')}
+    <div class="field"><label for="ufNome">Nome</label><input id="ufNome" value="${esc(UF.nome)}" placeholder="Nome e sobrenome"></div>
+    <div class="field"><label for="ufLogin">Usuário (login)</label><input id="ufLogin" autocapitalize="off" value="${esc(UF.login)}" placeholder="ex.: ana.souza"></div>
+    <div class="field"><label for="ufCargo">Cargo</label><select id="ufCargo">${cargos().map(c => `<option value="${c.id}" ${c.id === UF.cargo ? 'selected' : ''}>${esc(c.nome)}</option>`).join('')}</select></div>
+    ${cargos().length < 2 ? `<p class="hint">Crie cargos na aba "Cargos e avisos" para separar quem recebe cada aviso.</p>` : ''}
+    <button class="btn pri full lg" data-act="salvarUser">${UF.novo ? 'Criar usuário' : 'Salvar'}</button>
+    ${!UF.novo && !souEu ? `<div class="actions" style="margin-top:8px">
+      ${UF.removido ? `<button class="btn" data-act="reativarUser" data-id="${UF.id}">Reativar</button>` : `<button class="btn danger" data-act="removerUser" data-id="${UF.id}">Remover acesso</button>`}
+      ${UF.aprovado && !UF.removido ? `<button class="btn" data-act="reaprovar" data-id="${UF.id}">Exigir nova aprovação</button>` : ''}</div>` : ''}
+    ${!UF.novo ? `<p class="hint" style="margin-top:12px">Criado em ${dmy(UF.criado)}. ${UF.removido ? 'Removido: não consegue mais entrar pelo app. Para cortar de vez, troque a senha da equipe.' : ''}</p>` : ''}`, UF.novo ? foco('ufNome') : null);
+}
+let CG = null;
+function formCargo(id) {
+  const c = id ? cargo(id) : null;
+  CG = c ? structuredClone(c) : { id: uid(), nome: '', avisos: todosAvisos(false), novo: true };
+  const uso = ativos().filter(u => u.cargo === CG.id).length;
+  openSheet(`${cab(CG.novo ? 'Novo cargo' : 'Editar cargo')}
+    <div class="field"><label for="cgNome">Nome do cargo</label><input id="cgNome" value="${esc(CG.nome)}" placeholder="Ex.: Financeiro"></div>
+    ${CG.novo ? `<p class="hint">Depois de criar, marque na tabela quais avisos este cargo recebe.</p>` : ''}
+    <button class="btn pri full lg" data-act="salvarCargo">Salvar</button>
+    ${!CG.novo && CG.id !== 'adm' ? `<div style="margin-top:8px"><button class="btn danger full" data-act="excluirCargo" ${uso ? 'disabled' : ''}>Excluir cargo</button></div>${uso ? `<p class="hint" style="margin-top:8px">Não dá para excluir: ${plural(uso, 'pessoa está', 'pessoas estão')} neste cargo.</p>` : ''}` : ''}`, foco('cgNome'));
+}
+function formTrocarSenha() {
+  openSheet(`${cab('Trocar senha da equipe')}
+    <div class="note warn">Depois da troca, todos precisam entrar de novo com a senha nova. Quem estiver sem internet só vê a mudança quando reconectar.</div>
+    <div class="field"><label for="tsNova">Senha nova</label><input id="tsNova" type="password" autocomplete="new-password"></div>
+    <div class="field"><label for="tsNova2">Repita a senha nova</label><input id="tsNova2" type="password" autocomplete="new-password"></div>
+    <p class="hint">Mínimo de 10 caracteres. Este aparelho continua conectado.</p>
+    <button class="btn red full lg" data-act="trocarSenha" id="tsBtn">Trocar senha</button>`, foco('tsNova'));
+}
+function formSenhaAdm() {
+  openSheet(`${cab('Senha de administrador')}
+    <div class="field"><label for="saAtual">Senha atual</label><input id="saAtual" type="password" autocomplete="current-password"></div>
+    <div class="field"><label for="saNova">Senha nova</label><input id="saNova" type="password" autocomplete="new-password"></div>
+    <div class="field"><label for="saNova2">Repita a senha nova</label><input id="saNova2" type="password" autocomplete="new-password"></div>
+    <button class="btn pri full lg" data-act="trocarSenhaAdm" id="saBtn">Trocar</button>`, foco('saAtual'));
+}
+function formV1() {
+  openSheet(`${cab('Trazer dados da v1')}
+    <p class="hint" style="margin-top:-6px">Use a senha de sincronização que você usava no app antigo.</p>
+    <div class="field"><label for="v1Senha">Senha de sincronização da v1</label><input id="v1Senha" type="password" autocomplete="off"></div>
+    <div class="field"><span class="flabel">Se já houver dados aqui</span><div class="seg" id="v1Modo"><button type="button" class="on" data-act="v1Modo" data-id="juntar">Juntar</button><button type="button" data-act="v1Modo" data-id="subst">Substituir</button></div></div>
+    <button class="btn pri full lg" data-act="importarV1" id="v1Btn">Importar</button>
+    <p class="hint" style="margin-top:14px">Ou escolha um arquivo de backup (.json) exportado pela v1:</p>
+    <button class="btn full" data-act="importar">Escolher arquivo de backup</button>`, foco('v1Senha'));
+}
+
+/* ---------- Excel ---------- */
+function formExcel() {
+  const ate = compPadrao(), de = addM(ate, -5);
+  openSheet(`${cab('Exportar para Excel')}
+    <p class="hint" style="margin-top:-6px">Planilha com três abas: NDs emitidas, NDs recebidas e tarefas, com as datas de cada etapa.</p>
+    <div class="two"><div class="field"><label for="xDe">Competência de</label><input id="xDe" type="month" value="${de}"></div><div class="field"><label for="xAte">até</label><input id="xAte" type="month" value="${ate}"></div></div>
+    <button class="btn pri full lg" data-act="gerarExcel">Gerar planilha</button>`);
+}
+
+/* =========================================================
+   NOTIFICAÇÕES (lacradas no aparelho, enviadas pelo servidor na hora marcada)
+   ========================================================= */
+const VAPID_PUB = 'BOyEVqV-CpRG9EPJ8v5ztO2SIZLvh2jnF3mk7hZrt515v3u_tRjsx_3dKdvjdHrrmeuvWwZ-dLd8wTIt1Gg79vs';
+const MEU_EP = 'nds2.meuEndpoint', KEY_FILA = 'nds2.fila';
+const pushOk = () => 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
+const standalone = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+const ehIOS = /iPhone|iPad|iPod/.test(navigator.userAgent);
+const b64uDec = t => { t = t.replace(/-/g, '+').replace(/_/g, '/'); return Uint8Array.from(atob(t + '='.repeat((4 - t.length % 4) % 4)), c => c.charCodeAt(0)); };
+async function inscrever(pedir) {
+  if (!pushOk() || !EU) return false;
+  if (pedir) { if ((await Notification.requestPermission()) !== 'granted') return false; }
+  else if (Notification.permission !== 'granted') return false;
+  const reg = await navigator.serviceWorker.ready;
+  let sub = await reg.pushManager.getSubscription();
+  if (!sub) sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64uDec(VAPID_PUB) });
+  const j = sub.toJSON(), antigo = localStorage.getItem(MEU_EP);
+  let mudou = false;
+  if (antigo && antigo !== j.endpoint) { S.subs = S.subs.filter(x => x.ep !== antigo); mudou = true; }
+  const ex = S.subs.find(x => x.ep === j.endpoint);
+  if (ex && ex.uid !== EU.uid) { ex.uid = EU.uid; mudou = true; }
+  if (!ex) {
+    S.subs.push({ id: uid(), uid: EU.uid, ep: j.endpoint, p256dh: j.keys.p256dh, auth: j.keys.auth, nome: `${nomeAparelho()} de ${primeiro(EU.uid)}`, desde: nowStr() });
+    mudou = true;
+  }
+  localStorage.setItem(MEU_EP, j.endpoint);
+  if (mudou) save();
+  return true;
+}
+async function selar(sub, msg) {
+  const ua = b64uDec(sub.p256dh), auth = b64uDec(sub.auth);
+  const cat = (...a) => { const o = new Uint8Array(a.reduce((n, x) => n + x.length, 0)); let i = 0; for (const x of a) { o.set(x, i); i += x.length; } return o; };
+  const hmac = async (k, d) => new Uint8Array(await crypto.subtle.sign('HMAC', await crypto.subtle.importKey('raw', k, { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']), d));
+  const kp = await crypto.subtle.generateKey({ name: 'ECDH', namedCurve: 'P-256' }, true, ['deriveBits']);
+  const asPub = new Uint8Array(await crypto.subtle.exportKey('raw', kp.publicKey));
+  const uaKey = await crypto.subtle.importKey('raw', ua, { name: 'ECDH', namedCurve: 'P-256' }, false, []);
+  const ecdh = new Uint8Array(await crypto.subtle.deriveBits({ name: 'ECDH', public: uaKey }, kp.privateKey, 256));
+  const um = new Uint8Array([1]);
+  const ikm = await hmac(await hmac(auth, ecdh), cat(enc.encode('WebPush: info\0'), ua, asPub, um));
+  const salt = crypto.getRandomValues(new Uint8Array(16));
+  const prk = await hmac(salt, ikm);
+  const cek = (await hmac(prk, cat(enc.encode('Content-Encoding: aes128gcm\0'), um))).slice(0, 16);
+  const nonce = (await hmac(prk, cat(enc.encode('Content-Encoding: nonce\0'), um))).slice(0, 12);
+  const pt = cat(enc.encode(JSON.stringify(msg)), new Uint8Array([2]));
+  const ct = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv: nonce }, await crypto.subtle.importKey('raw', cek, 'AES-GCM', false, ['encrypt']), pt));
+  const hdr = new Uint8Array(86); hdr.set(salt, 0); new DataView(hdr.buffer).setUint32(16, 4096); hdr[20] = 65; hdr.set(asPub, 21);
+  return b64(cat(hdr, ct));
+}
+const quandoTs = (ds, hhmm) => new Date(`${ds}T${hhmm}`).getTime();
+function resumoDia(d) {
+  const comp = addM(d.slice(0, 7), -1), D = prazoData(comp), ob = obrasOrd();
+  const falta = ob.filter(o => { const n = ndDe(o.id, comp); return !n || !foiEnviada(n); });
+  const abertas = S.nds.filter(n => !concluida(n));
+  const aguard = abertas.filter(n => papel(n.etapa) === 'resposta').length, corr = abertas.filter(n => papel(n.etapa) === 'correcao').length;
+  const docs = abertas.reduce((a, n) => a + docsAtrasados(n, d).length, 0);
+  const tar = tarefasAbertas(), atr = tar.filter(x => x.t.data && x.t.data <= d).length, amanha = tar.filter(x => x.t.data === addUteis(d, 1)).length;
+  const p = [];
+  if (falta.length) p.push(`${plural(falta.length, 'ND a enviar', 'NDs a enviar')} até ${dm(D)} (${falta.map(o => o.num).join(', ')})`);
+  if (aguard) p.push(`${aguard} aguardando consorciada`);
+  if (corr) p.push(`${corr} em correção`);
+  if (docs) p.push(plural(docs, 'documento atrasado', 'documentos atrasados'));
+  const recP = S.recs.filter(r => { const x = recParada(r, d); return x && x.dias; }).length;
+  if (recP) p.push(plural(recP, 'ND recebida parada', 'NDs recebidas paradas'));
+  if (atr) p.push(plural(atr, 'tarefa pendente', 'tarefas pendentes'));
+  if (amanha) p.push(`${amanha} para o próximo dia útil`);
+  return { title: 'Resumo do dia', body: p.length ? p.join(' · ') : 'Tudo em dia. Nenhuma pendência.', tag: 'resumo', url: './' };
+}
+function resumoSemana(d) {
+  const comp = addM(d.slice(0, 7), -1), l = obrasOrd().map(o => ({ o, n: ndDe(o.id, comp) }));
+  const env = l.filter(x => x.n && foiEnviada(x.n)), fim = l.filter(x => x.n && concluida(x.n)), falta = l.filter(x => !x.n || !foiEnviada(x.n));
+  const corr = l.filter(x => x.n && papel(x.n.etapa) === 'correcao');
+  let body = `Enviadas ${env.length} de ${l.length} · concluídas ${fim.length}`;
+  if (corr.length) body += ` · em correção: ${corr.map(x => x.o.num).join(', ')}`;
+  if (falta.length) body += ` · faltam: ${falta.map(x => x.o.num).join(', ')}`;
+  return { title: `Semana: NDs de ${MESES[+comp.slice(5) - 1]}`, body, tag: 'semana', url: './' };
+}
+function filaPlana() {
+  const c = cfg(), out = [], agora = Date.now(), hoje = todayStr(), fim = addD(hoje, 14);
+  const add = (tipo, k, ds, hhmm, msg) => { const at = quandoTs(ds, hhmm); if (at >= agora - 60e3 && ds <= fim) out.push({ tipo, k, at, msg }); };
+  for (let i = 0; i <= 14; i++) {
+    const d = addD(hoje, i);
+    if (util(d)) add('diario', 'r-' + d, d, c.diarioHora, resumoDia(d));
+    if (dow(d) === +c.semDia) add('semanal', 's-' + d, d, c.semHora, resumoSemana(d));
+  }
+  for (const comp of [addM(hoje.slice(0, 7), -1), hoje.slice(0, 7)]) {
+    const D = prazoData(comp), falta = obrasOrd().filter(o => { const n = ndDe(o.id, comp); return !n || !foiEnviada(n); });
+    if (!falta.length) continue;
+    const lista = falta.map(o => o.num).join(', ');
+    if (c.avisoDias > 0) add('prazo', `p-${comp}-a`, addD(D, -c.avisoDias), c.alertaHora, { title: `Prazo das NDs: dia ${dm(D)}`, body: `Faltam ${plural(c.avisoDias, 'dia')}. Ainda não enviadas: obras ${lista}.`, tag: 'prazo', url: './' });
+    add('prazo', `p-${comp}-d`, D, c.alertaHora, { title: 'Prazo das NDs é hoje', body: `Ainda não enviadas: obras ${lista}.`, tag: 'prazo', url: './' });
+  }
+  for (const n of S.nds) {
+    const url = `./?nd=${n.id}`;
+    if (concluida(n)) {
+      if (n.finAviso && n.finAviso >= agora - 60e3) out.push({ tipo: 'fin', k: `f-${n.id}-${n.finAviso}`, at: n.finAviso, msg: { title: `${ndTitulo(n)} enviada ao financeiro`, body: `Competência ${nomeMes(n.comp)}.`, tag: 'fin-' + n.id, url } });
+      continue;
+    }
+    if (papel(n.etapa) === 'resposta') {
+      const r = ultRodada(n);
+      if (r && r.env && !r.resp) add('resp', `r-${n.id}-${r.id}`, addUteis(r.env.slice(0, 10), c.respDias), c.alertaHora, { title: ndTitulo(n), body: `Consorciada sem resposta há ${plural(c.respDias, 'dia útil', 'dias úteis')}.`, tag: 'resp-' + n.id, url });
+    }
+    for (const it of n.itens) if (it.st === 'sol' && it.solEm)
+      add('doc', `d-${it.id}-${it.solEm}`, addUteis(it.solEm, c.docDias), c.alertaHora, { title: `${obraNome(obra(n.obra))} · ${it.nome}`, body: `Solicitado${it.solPara ? ' a ' + it.solPara : ''} há ${plural(c.docDias, 'dia útil', 'dias úteis')} e ainda não recebido.`, tag: 'doc-' + it.id, url });
+  }
+  for (const r of S.recs) {
+    const p = recParada(r); if (!p) continue;
+    const o = obra(r.obra), txt = { analise: 'em análise', revisao: 'aguardando a revisão da consorciada', aprovada: 'aprovada e ainda não enviada ao financeiro' }[r.st];
+    add('rec', `rc-${r.id}-${r.st}-${p.desde}`, p.lim, c.alertaHora, { title: `${obraNome(o)} · ND recebida${r.num ? ' ' + r.num : ''}`, body: `Está ${txt} há ${plural(c.recDias, 'dia útil', 'dias úteis')}.`, tag: 'rec-' + r.id, url: `./?rec=${r.id}` });
+  }
+  for (const { t, n, it } of tarefasAbertas()) if (t.data)
+    add('tarefa', `t-${t.id}-${t.data}-${t.hora || ''}`, t.data, t.hora || c.alertaHora, { title: t.txt.length > 70 ? t.txt.slice(0, 68) + '…' : t.txt, body: `Tarefa${t.hora ? ' às ' + t.hora : ' para hoje'} · ${ndTitulo(n)}${it ? ' · ' + it.nome : ''}`, tag: 'tar-' + t.id, url: `./?nd=${n.id}` });
+  return out.sort((a, b) => a.at - b.at).slice(0, 80);
+}
+// Para quem vai cada aviso: depende do cargo de quem é dono do aparelho.
+function recebe(sub, tipo) {
+  const u = usuario(sub.uid); if (!u || u.removido || !u.aprovado) return false;
+  if (tipo === 'teste') return true;
+  const c = cargo(u.cargo); return !!(c && c.avisos && c.avisos[tipo]);
+}
+let filaTimer = null;
+function agendarFila(ms = 3000) { if (!SY || !EU) return; clearTimeout(filaTimer); filaTimer = setTimeout(() => enviarFila().catch(() => {}), ms); }
+async function enviarFila(forcar, extra) {
+  if (!SY || !EU) return;
+  const plano = filaPlana(); if (extra) plano.push(...extra);
+  const subs = S.subs || [];
+  const assin = await hexDe(enc.encode(JSON.stringify([plano, subs.map(x => x.ep + x.uid), usuarios(), cargos()])), 'fila');
+  let ant = {}; try { ant = JSON.parse(localStorage.getItem(KEY_FILA)) || {}; } catch (e) {}
+  if (!forcar && ant.h === assin && Date.now() - (ant.t || 0) < 6 * 3600e3) return;
+  const items = [];
+  for (const it of plano) for (const x of subs) if ((!it.so || it.so === x.uid) && recebe(x, it.tipo)) items.push({ k: it.k + '|' + x.id, at: it.at, ep: x.ep, b: await selar(x, it.msg) });
+  const r = await fetch(`${SYNC_URL}/a/${SY.id}`, { method: 'PUT', cache: 'no-store', headers: { Authorization: 'Bearer ' + SY.tok, 'Content-Type': 'application/json' }, body: JSON.stringify({ items }) });
+  if (!r.ok) throw new Error('fila ' + r.status);
+  const j = await r.json();
+  if (j.gone && j.gone.length) { const n = S.subs.length; S.subs = S.subs.filter(x => !j.gone.includes(x.ep)); if (S.subs.length !== n) save(); }
+  localStorage.setItem(KEY_FILA, JSON.stringify({ h: assin, t: Date.now() }));
+}
+
+/* =========================================================
+   EXCEL (.xlsx gerado no próprio aparelho)
+   ========================================================= */
+const CRC = (() => { const t = new Uint32Array(256); for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1; t[n] = c >>> 0; } return t; })();
+const crc32 = u8 => { let c = 0xFFFFFFFF; for (let i = 0; i < u8.length; i++) c = CRC[(c ^ u8[i]) & 255] ^ (c >>> 8); return (c ^ 0xFFFFFFFF) >>> 0; };
+function zipar(arquivos) {
+  const partes = [], central = []; let off = 0;
+  for (const { nome, dados } of arquivos) {
+    const nb = enc.encode(nome), crc = crc32(dados), h = new DataView(new ArrayBuffer(30));
+    h.setUint32(0, 0x04034b50, true); h.setUint16(4, 20, true); h.setUint16(6, 0x0800, true); h.setUint32(14, crc, true);
+    h.setUint32(18, dados.length, true); h.setUint32(22, dados.length, true); h.setUint16(26, nb.length, true);
+    partes.push(new Uint8Array(h.buffer), nb, dados);
+    const c = new DataView(new ArrayBuffer(46));
+    c.setUint32(0, 0x02014b50, true); c.setUint16(4, 20, true); c.setUint16(6, 20, true); c.setUint16(8, 0x0800, true); c.setUint32(16, crc, true);
+    c.setUint32(20, dados.length, true); c.setUint32(24, dados.length, true); c.setUint16(28, nb.length, true); c.setUint32(42, off, true);
+    central.push(new Uint8Array(c.buffer), nb);
+    off += 30 + nb.length + dados.length;
+  }
+  const tam = central.reduce((a, x) => a + x.length, 0), e = new DataView(new ArrayBuffer(22));
+  e.setUint32(0, 0x06054b50, true); e.setUint16(8, arquivos.length, true); e.setUint16(10, arquivos.length, true); e.setUint32(12, tam, true); e.setUint32(16, off, true);
+  return new Blob([...partes, ...central, new Uint8Array(e.buffer)], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+}
+const xesc = s => String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c])).replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, '');
+const colL = i => { let s = ''; i++; while (i) { const m = (i - 1) % 26; s = String.fromCharCode(65 + m) + s; i = Math.floor((i - 1) / 26); } return s; };
+const serial = ds => (Date.UTC(+ds.slice(0, 4), +ds.slice(5, 7) - 1, +ds.slice(8, 10)) - Date.UTC(1899, 11, 30)) / 864e5;
+function planilha(cabs, linhas, larg) {
+  const cel = (v, r, c) => {
+    const ref = colL(c) + r;
+    if (v == null || v === '') return '';
+    if (typeof v === 'object' && v.d) return `<c r="${ref}" s="1"><v>${serial(v.d)}</v></c>`;
+    if (typeof v === 'number' && isFinite(v)) return `<c r="${ref}"><v>${v}</v></c>`;
+    return `<c r="${ref}" t="inlineStr"><is><t xml:space="preserve">${xesc(v)}</t></is></c>`;
+  };
+  const rows = [`<row r="1">${cabs.map((h, c) => `<c r="${colL(c)}1" s="2" t="inlineStr"><is><t>${xesc(h)}</t></is></c>`).join('')}</row>`,
+    ...linhas.map((l, i) => `<row r="${i + 2}">${l.map((v, c) => cel(v, i + 2, c)).join('')}</row>`)];
+  return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetViews><sheetView workbookViewId="0"><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews><cols>${larg.map((w, i) => `<col min="${i + 1}" max="${i + 1}" width="${w}" customWidth="1"/>`).join('')}</cols><sheetData>${rows.join('')}</sheetData></worksheet>`;
+}
+function gerarXlsx(abas) {
+  const ct = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>${abas.map((a, i) => `<Override PartName="/xl/worksheets/sheet${i + 1}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>`).join('')}</Types>`;
+  const rels = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>`;
+  const wb = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets>${abas.map((a, i) => `<sheet name="${xesc(a.nome)}" sheetId="${i + 1}" r:id="rId${i + 1}"/>`).join('')}</sheets></workbook>`;
+  const wbr = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${abas.map((a, i) => `<Relationship Id="rId${i + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet${i + 1}.xml"/>`).join('')}<Relationship Id="rId${abas.length + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>`;
+  const st = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><numFmts count="1"><numFmt numFmtId="164" formatCode="dd/mm/yyyy"/></numFmts><fonts count="2"><font><sz val="11"/><name val="Calibri"/></font><font><b/><sz val="11"/><color rgb="FFFFFFFF"/><name val="Calibri"/></font></fonts><fills count="3"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FFE3262B"/><bgColor indexed="64"/></patternFill></fill></fills><borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="3"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/><xf numFmtId="164" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/><xf numFmtId="0" fontId="1" fillId="2" borderId="0" xfId="0" applyFont="1" applyFill="1"/></cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>`;
+  return zipar([
+    { nome: '[Content_Types].xml', dados: enc.encode(ct) }, { nome: '_rels/.rels', dados: enc.encode(rels) },
+    { nome: 'xl/workbook.xml', dados: enc.encode(wb) }, { nome: 'xl/_rels/workbook.xml.rels', dados: enc.encode(wbr) },
+    { nome: 'xl/styles.xml', dados: enc.encode(st) },
+    ...abas.map((a, i) => ({ nome: `xl/worksheets/sheet${i + 1}.xml`, dados: enc.encode(planilha(a.cab, a.linhas, a.larg)) })),
+  ]);
+}
+const dt = ts => ts ? { d: ts.slice(0, 10) } : '';
+function dadosExcel(de, ate) {
+  const nds = S.nds.filter(n => n.comp >= de && n.comp <= ate).sort((a, b) => a.comp.localeCompare(b.comp) || String(obra(a.obra)?.num).localeCompare(String(obra(b.obra)?.num), 'pt-BR', { numeric: true }));
+  const recs = S.recs.filter(r => r.comp >= de && r.comp <= ate).sort((a, b) => a.comp.localeCompare(b.comp) || (a.receb || '').localeCompare(b.receb || ''));
+  const emit = nds.map(n => {
+    const o = obra(n.obra) || {}, env = primEnvio(n), apr = (n.rodadas.filter(r => r.res === 'ok').pop() || {}).resp, fim = dataFim(n);
+    const ult = n.rodadas.filter(r => r.res === 'correcao').map(r => r.pedido).filter(Boolean).join(' | ');
+    return [o.num, o.consorcio, o.consorciada, n.num, mesCurto(n.comp), etNome(n.etapa), nomeU(respND(n)), dt(n.criada || (n.hist[0] || {}).em), { d: prazoData(n.comp) }, dt(env),
+      env ? (env <= prazoData(n.comp) ? 'Sim' : 'Não') : '', n.rodadas.filter(r => r.res === 'correcao').length, dt(apr), dt(fim), env && fim ? uteisEntre(env, fim) : '',
+      `${n.itens.filter(i => i.st === 'lan' || i.st === 'na').length}/${n.itens.length}`, ult];
+  });
+  const rec = recs.map(r => {
+    const o = obra(r.obra) || {}, apr = recEm(r, 'aprovada'), fin = recEm(r, 'fin');
+    return [o.num, o.consorcio, o.consorciada, r.num, mesCurto(r.comp), REC_ST[r.st].nome, dt(r.receb), r.hist.filter(h => h.st === 'revisao').length, dt(apr), dt(fin),
+      r.receb && apr ? uteisEntre(r.receb, apr) : '', r.hist.filter(h => h.obs).map(h => h.obs).join(' | ')];
+  });
+  const tar = todasTarefas().filter(x => x.n.comp >= de && x.n.comp <= ate).sort(ordTar).map(({ t, n, it }) => [obra(n.obra)?.num, n.num, mesCurto(n.comp), it ? it.nome : '', t.txt, t.por ? nomeU(t.por) : '', dt(t.data), t.feito ? 'Sim' : 'Não', dt(t.feitoEm)]);
+  return [
+    { nome: 'NDs emitidas', cab: ['Obra', 'Consórcio', 'Consorciada', 'ND', 'Competência', 'Etapa atual', 'Responsável', 'Criada em', 'Prazo de envio', '1º envio à consorciada', 'Enviada no prazo', 'Correções', 'Aprovada em', 'Enviada ao financeiro', 'Dias úteis envio→financeiro', 'Checklist', 'Correções pedidas'], linhas: emit, larg: [8, 24, 24, 7, 11, 24, 18, 12, 13, 13, 10, 10, 12, 13, 12, 10, 50] },
+    { nome: 'NDs recebidas', cab: ['Obra', 'Consórcio', 'Consorciada', 'ND', 'Competência', 'Situação', 'Recebida em', 'Revisões', 'Aprovada em', 'Enviada ao financeiro', 'Dias úteis até aprovar', 'Revisões pedidas'], linhas: rec, larg: [8, 24, 24, 7, 11, 20, 12, 9, 12, 13, 12, 50] },
+    { nome: 'Tarefas', cab: ['Obra', 'ND', 'Competência', 'Item', 'Tarefa', 'Criada por', 'Data', 'Feita', 'Feita em'], linhas: tar, larg: [8, 7, 11, 18, 60, 16, 12, 7, 12] },
+  ];
+}
+function baixar(blob, nome) { const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = nome; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 4000); }
+async function baixarExcel() {
+  const de = val('xDe'), ate = val('xAte');
+  if (!de || !ate || de > ate) { toast('Confira o período'); return; }
+  const abas = dadosExcel(de, ate);
+  if (!abas[0].linhas.length && !abas[1].linhas.length) { toast('Nenhuma ND nesse período'); return; }
+  const blob = gerarXlsx(abas), nome = `NDs Versatil ${de}${de !== ate ? ' a ' + ate : ''}.xlsx`;
+  const file = new File([blob], nome, { type: blob.type });
+  try { if (ehIOS && navigator.canShare && navigator.canShare({ files: [file] })) { await navigator.share({ files: [file] }); closeSheet(); return; } }
+  catch (e) { if (e.name === 'AbortError') return; }
+  baixar(blob, nome); closeSheet(); toast('Planilha gerada');
+}
+
+/* ---------- backup ---------- */
+async function exportar() {
+  const { del, subs, sis, pedidos, acessos, ...limpo } = S;
+  const nome = `nds-backup-${todayStr()}.json`;
+  const blob = new Blob([JSON.stringify(limpo, null, 2)], { type: 'application/json' });
+  const file = new File([blob], nome, { type: 'application/json' });
+  try { if (ehIOS && navigator.canShare && navigator.canShare({ files: [file] })) { await navigator.share({ files: [file], title: 'Backup NDs' }); backupFeito(); return; } }
+  catch (e) { if (e.name === 'AbortError') return; }
+  baixar(blob, nome); backupFeito();
+}
+function backupFeito() { S.ultimoBackup = todayStr(); persistir(); render(); toast('Backup exportado'); }
+function importarArquivo(file) {
+  if (!souAdm()) { toast('Só o administrador importa dados'); return; }
+  const rd = new FileReader();
+  rd.onload = () => {
+    try {
+      const d = JSON.parse(rd.result);
+      if (!d || !Array.isArray(d.nds) || !Array.isArray(d.obras)) throw 0;
+      const subst = (UI_V1 || 'juntar') === 'subst';
+      confirmar(`${subst ? 'Substituir os dados atuais pelos' : 'Juntar aos dados atuais os'} do arquivo (${plural(d.obras.length, 'obra')}, ${plural(d.nds.length, 'ND')})?`, subst ? 'Substituir' : 'Juntar', () => {
+        const r = importarDados(d, subst); closeSheet(); render(); toast(`Importado: ${plural(r.obras, 'obra')}, ${plural(r.nds, 'ND')}`);
+      }, subst);
+    } catch (e) { toast('Este arquivo não é um backup do app de NDs'); }
+  };
+  rd.readAsText(file);
+}
+
+let tT, ACAO = null;
+function toastAcao(msg, label, fn) {
+  const t = $('#toast'); ACAO = fn; t.innerHTML = `<span>${esc(msg)}</span><button data-act="toastAcao">${esc(label)}</button>`;
+  t.classList.add('show', 'acao'); clearTimeout(tT); tT = setTimeout(() => { t.classList.remove('show', 'acao'); ACAO = null; }, 5000);
+}
+function toast(msg) { const t = $('#toast'); t.classList.remove('acao'); ACAO = null; t.textContent = msg; t.classList.add('show'); clearTimeout(tT); tT = setTimeout(() => t.classList.remove('show'), 2400); }
+
+/* =========================================================
+   AÇÕES
+   ========================================================= */
+const partes = id => String(id).split('|');
+function abrir(view) { ui.view = view; closeSheet(); render(); scrollTo(0, 0); }
+let UI_V1 = 'juntar';
+async function admFaz(fn, ok) {
+  if (!ADMK) { toast('Desbloqueie a administração primeiro'); return false; }
+  try { await fn(); save(); render(); if (ok) toast(ok); return true; }
+  catch (e) { toast('Não consegui salvar a alteração'); return false; }
+}
+function ocupado(id, txt) { const b = $('#' + id); if (b) { b.disabled = !!txt; if (txt) { b.dataset.t ??= b.textContent; b.textContent = txt; } else if (b.dataset.t) b.textContent = b.dataset.t; } }
+const A = {
+  tab: id => { ui.tab = id; ui.view = null; closeSheet(); render(); scrollTo(0, 0); },
+  voltar: () => { if (ui.view && ui.view.de) ui.view = ui.view.de; else ui.view = null; render(); scrollTo(0, 0); },
+  fechar: closeSheet,
+  cfOk: () => { const f = CF; CF = null; f && f(); },
+  toastAcao: () => { const f = ACAO; ACAO = null; $('#toast').classList.remove('show', 'acao'); f && f(); },
+  compMv: d => { ui.comp = addM(ui.comp, +d); render(); },
+  filtro: k => { ui.filtro = k; render(); },
+  ndsF: k => { ui.ndsF = k; render(); },
+  recF: k => { ui.recF = k; render(); },
+  ndTab: k => { ui.ndTab = k; render(); },
+  admTab: k => { ui.admTab = k; render(); },
+  verFeitas: () => { ui.verFeitas = !ui.verFeitas; render(); },
+  verFer: () => { ui.verFer = !ui.verFer; render(); },
+  abrirND: id => { ui.ndTab = ui.view && ui.view.t === 'nd' && ui.view.id === id ? ui.ndTab : 'check'; abrir({ t: 'nd', id, de: ui.view && ['obra', 'busca'].includes(ui.view.t) ? ui.view : null }); },
+  abrirObra: id => abrir({ t: 'obra', id, de: ui.view && ['busca'].includes(ui.view.t) ? ui.view : null }),
+  abrirBusca: () => { abrir({ t: 'busca', de: ui.view && ui.view.t !== 'busca' ? ui.view : null }); setTimeout(() => $('#bq')?.focus(), 40); },
+  maisMenu: () => menuMais(),
+  sair: () => confirmar('Sair deste aparelho? Os dados ficam guardados na nuvem.', 'Sair', () => sair(), false),
+  authTela: t => { AUTH = { tela: t }; render(); },
+  syncAgora: () => sincronizar(true),
+
+  /* obras */
+  novaObra: () => formObra(null),
+  editObra: id => formObra(id),
+  oAddCat: () => { lerObra(); addCatsObra(); drawObra(); setTimeout(() => $('#oCat')?.focus(), 50); },
+  oRemCat: id => { lerObra(); O.cats = O.cats.filter(c => c.id !== id); drawObra(); },
+  oCatMv: id => { lerObra(); const i = O.cats.findIndex(c => c.id === id); if (i > 0) [O.cats[i - 1], O.cats[i]] = [O.cats[i], O.cats[i - 1]]; drawObra(); },
+  salvarObra: () => {
+    lerObra(); addCatsObra();
+    if (!O.num) { toast('Informe o número da obra'); return; }
+    if (S.obras.some(o => o.id !== O.id && String(o.num) === String(O.num))) { toast(`Já existe a obra ${O.num}`); return; }
+    const { novo, ...d } = O; d.prox = d.prox ? +d.prox : '';
+    const i = S.obras.findIndex(o => o.id === d.id);
+    if (i >= 0) S.obras[i] = { ...S.obras[i], ...d }; else S.obras.push(d);
+    reg(`${novo ? 'cadastrou' : 'editou'} a obra ${d.num}`);
+    save(); closeSheet(); render(); toast(novo ? 'Obra cadastrada' : 'Obra atualizada');
+  },
+  excluirObra: () => {
+    const qtd = S.nds.filter(n => n.obra === O.id).length;
+    confirmar(`Excluir a ${obraNome(O)}${qtd ? ` e as ${plural(qtd, 'ND')} dela` : ''}? Não dá para desfazer.`, 'Excluir', () => {
+      S.obras = S.obras.filter(o => o.id !== O.id); S.nds = S.nds.filter(n => n.obra !== O.id);
+      reg(`excluiu a obra ${O.num}`);
+      save(); closeSheet(); ui.view = null; ui.tab = 'obras'; render(); toast('Obra excluída');
+    });
+  },
+
+  /* NDs */
+  novaND: id => { const [oid, comp] = partes(id || ''); formND(oid, comp); },
+  editND: id => formND(null, null, id),
+  dCat: id => { lerND(); N.cats = N.cats.includes(id) ? N.cats.filter(x => x !== id) : [...N.cats, id]; drawND(); },
+  salvarND: () => {
+    lerND();
+    if (!/^\d{4}-\d{2}$/.test(N.comp)) { toast('Escolha a competência'); return; }
+    if (!N.num) { toast('Informe o número da ND'); return; }
+    const dup = S.nds.find(n => n.obra === N.obra && n.comp === N.comp && n.id !== N.id);
+    if (dup) { toast(`Já existe a ND ${dup.num} desta obra em ${mesCurto(N.comp)}`); return; }
+    const o = obra(N.obra);
+    if (N.edit) {
+      const n = nd(N.id), mud = [];
+      if (n.comp !== N.comp) mud.push(`competência para ${mesCurto(N.comp)}`);
+      if (String(n.num) !== String(N.num)) mud.push(`número para ${N.num}`);
+      if (respND(n) !== N.resp) mud.push(`responsável para ${nomeU(N.resp)}`);
+      n.comp = N.comp; n.num = N.num; n.resp = N.resp;
+      if (mud.length) reg(`alterou ${mud.join(', ')}`, n.id);
+      save(); closeSheet(); render(); toast('ND atualizada'); return;
+    }
+    const e0 = etapas()[0], agora = nowStr();
+    const n = { id: uid(), obra: N.obra, comp: N.comp, num: N.num, etapa: e0.id, criada: agora, resp: N.resp, por: EU.uid,
+      hist: [{ id: uid(), etapa: e0.id, em: agora, por: EU.uid }], rodadas: [], notas: [],
+      itens: o.cats.filter(c => N.cats.includes(c.id)).map(c => ({ id: uid(), cat: c.id, nome: c.nome, st: 'pend', notas: [] })) };
+    S.nds.push(n);
+    if (+N.num >= (+o.prox || 0)) o.prox = +N.num + 1;
+    reg('criou a ND', n.id);
+    save(); ui.ndTab = 'check'; abrir({ t: 'nd', id: n.id }); toast(`ND ${n.num} criada`);
+  },
+  excluirND: () => {
+    const n = nd(N.id); if (!n) return;
+    confirmar(`Excluir a ${ndTitulo(n)} (${mesCurto(n.comp)}) com todo o histórico e anotações?`, 'Excluir', () => {
+      S.nds = S.nds.filter(x => x.id !== n.id); reg(`excluiu a ${ndTitulo(n)} (${mesCurto(n.comp)})`);
+      save(); closeSheet(); ui.view = null; render();
+      toastAcao('ND excluída', 'Desfazer', () => { S.nds.push(n); save(); render(); });
+    });
+  },
+  irEtapa: id => { const [nid, eid] = partes(id); irEtapa(nid, eid); },
+  salvarCorrecao: id => {
+    const [nid, eid] = partes(id), n = nd(nid); if (!n) return;
+    aplicarEtapa(n, eid, val('cEm') || nowStr(), val('cPed').trim());
+    save(); closeSheet(); render(); toast('Correção registrada');
+  },
+  editHist: id => { const [nid, hid] = partes(id); formHist(nid, hid); },
+  salvarHist: id => {
+    const [nid, hid] = partes(id), n = nd(nid), h = n && n.hist.find(x => x.id === hid); if (!h) return;
+    const novo = val('hEm'); if (!novo) { toast('Informe a data'); return; }
+    for (const r of n.rodadas) { if (r.env === h.em) r.env = novo; if (r.resp === h.em) r.resp = novo; }
+    if (h.em !== novo) reg(`corrigiu a data de "${etNome(h.etapa)}" para ${dmh(novo)}`, n.id);
+    h.em = novo; if ($('#hObs')) h.obs = val('hObs');
+    n.hist.sort((a, b) => a.em.localeCompare(b.em));
+    save(); closeSheet(); render(); toast('Registro corrigido');
+  },
+  excluirHist: id => {
+    const [nid, hid] = partes(id), n = nd(nid); if (!n) return;
+    confirmar('Apagar este registro do histórico?', 'Apagar', () => { const h = n.hist.find(x => x.id === hid); n.hist = n.hist.filter(x => x.id !== hid); if (h) reg(`apagou o registro "${etNome(h.etapa)}" de ${dm(h.em)}`, n.id); save(); closeSheet(); render(); });
+  },
+  editRodada: id => { const [nid, rid] = partes(id); formRodada(nid, rid); },
+  rRes: id => {
+    const [nid, rid, k] = partes(id), n = nd(nid), r = n && n.rodadas.find(x => x.id === rid); if (!r) return;
+    if ($('#rEnv')) r.env = val('rEnv') || null; if ($('#rResp')) r.resp = val('rResp') || null; if ($('#rPed')) r.pedido = val('rPed');
+    if (k) { r.res = k; r.resp ||= nowStr(); } else { delete r.res; delete r.resp; }
+    formRodada(nid, rid);
+  },
+  salvarRodada: id => {
+    const [nid, rid] = partes(id), n = nd(nid), r = n && n.rodadas.find(x => x.id === rid); if (!r) return;
+    r.env = val('rEnv') || null; if ($('#rResp')) r.resp = val('rResp') || null; if ($('#rPed')) r.pedido = val('rPed').trim();
+    reg(`editou o ${n.rodadas.indexOf(r) + 1}º envio`, n.id);
+    save(); closeSheet(); render(); toast('Envio atualizado');
+  },
+  excluirRodada: id => {
+    const [nid, rid] = partes(id), n = nd(nid); if (!n) return;
+    confirmar('Apagar este envio do histórico?', 'Apagar', () => { n.rodadas = n.rodadas.filter(x => x.id !== rid); reg('apagou um envio do histórico', n.id); save(); closeSheet(); render(); });
+  },
+
+  /* checklist */
+  abrirItem: id => { const [nid, iid] = partes(id); formItem(nid, iid); },
+  itSt: id => {
+    const [nid, iid, st] = partes(id), n = nd(nid), it = n && n.itens.find(x => x.id === iid); if (!it || it.st === st) return;
+    it.st = st; const h = todayStr();
+    if (st === 'sol') it.solEm ||= h;
+    if (st === 'rec') it.recEm = it.recEm && it.recEm >= (it.solEm || '') ? it.recEm : h;
+    if (st === 'lan') { it.lanEm = h; it.recEm ||= h; }
+    it.por = EU.uid;
+    reg(`marcou ${it.nome} como ${ST.find(s => s.id === st).nome}`, n.id);
+    save(); render(); formItem(nid, iid);
+  },
+  renItem: id => {
+    const [nid, iid] = partes(id), it = nd(nid).itens.find(x => x.id === iid);
+    openSheet(`${cab('Renomear item')}<div class="field"><input id="rnNome" value="${esc(it.nome)}"></div><button class="btn pri full lg" data-act="salvarRen" data-id="${id}">Salvar</button>`, foco('rnNome'));
+  },
+  salvarRen: id => { const [nid, iid] = partes(id), it = nd(nid).itens.find(x => x.id === iid), t = val('rnNome').trim(); if (!t) return; reg(`renomeou ${it.nome} para ${t}`, nid); it.nome = t; save(); render(); formItem(nid, iid); },
+  remItem: id => {
+    const [nid, iid] = partes(id), n = nd(nid), i = n.itens.findIndex(x => x.id === iid); if (i < 0) return;
+    const [rem] = n.itens.splice(i, 1); reg(`removeu o item ${rem.nome}`, n.id); save(); closeSheet(); render();
+    toastAcao(`${rem.nome} removido`, 'Desfazer', () => { n.itens.splice(i, 0, rem); save(); render(); });
+  },
+  addItem: id => formAddItem(id),
+  addItemCat: id => {
+    const [nid, cid] = partes(id), n = nd(nid), c = obra(n.obra).cats.find(x => x.id === cid); if (!c) return;
+    n.itens.push({ id: uid(), cat: c.id, nome: c.nome, st: 'pend', notas: [] }); reg(`adicionou o item ${c.nome}`, n.id); save(); render(); formAddItem(nid); toast(`${c.nome} adicionado`);
+  },
+  addItemAvulso: nid => {
+    const t = val('aiNome').trim(); if (!t) { toast('Escreva o nome do item'); return; }
+    nd(nid).itens.push({ id: uid(), cat: null, nome: t, st: 'pend', notas: [] }); reg(`adicionou o item ${t}`, nid); save(); closeSheet(); render(); toast(`${t} adicionado`);
+  },
+
+  /* anotações e tarefas */
+  addNota: ctx => {
+    const a = alvoNotas(ctx), txt = val('nTxt-' + ctx).trim(); if (!a) return;
+    if (!txt) { toast('Escreva a anotação'); return; }
+    const tar = $('#nTar-' + ctx).checked;
+    novaNota(a.arr, txt, tar, tar ? val('nData-' + ctx) : null);
+    reg(`${tar ? 'criou a tarefa' : 'anotou'}: ${txt.length > 80 ? txt.slice(0, 78) + '…' : txt}`, a.n.id);
+    save(); render(); if (a.it) formItem(a.n.id, a.it.id);
+    toast(tar ? 'Tarefa salva' : 'Anotação salva');
+  },
+  notaFeito: id => {
+    const [ctx, xid] = partes(id), a = alvoNotas(ctx), x = a && a.arr.find(y => y.id === xid); if (!x) return;
+    x.feito = !x.feito; if (x.feito) { x.feitoEm = nowStr(); x.feitoPor = EU.uid; reg(`concluiu a tarefa: ${x.txt.slice(0, 80)}`, a.n.id); } else { delete x.feitoEm; delete x.feitoPor; }
+    save(); render(); if ($('.sheet.show') && a.it && $('#nTxt-' + ctx)) formItem(a.n.id, a.it.id);
+    if (x.feito) toastAcao('Tarefa concluída', 'Desfazer', () => { x.feito = false; delete x.feitoEm; delete x.feitoPor; save(); render(); });
+  },
+  editNota: id => { const [ctx, xid] = partes(id); formNota(ctx, xid); },
+  salvarNota: id => {
+    const [ctx, xid] = partes(id), a = alvoNotas(ctx), x = a && a.arr.find(y => y.id === xid); if (!x) return;
+    const t = val('ntTxt').trim(); if (!t) { toast('A anotação está vazia'); return; }
+    x.txt = t; x.tarefa = $('#ntTar').checked;
+    if (x.tarefa) { x.data = val('ntData') || undefined; x.hora = val('ntHora') || undefined; } else { delete x.data; delete x.hora; delete x.feito; delete x.feitoEm; }
+    if (!x.data) delete x.data; if (!x.hora) delete x.hora;
+    reg('editou uma anotação', a.n.id);
+    save(); render(); if (a.it) formItem(a.n.id, a.it.id); else closeSheet(); toast('Salvo');
+  },
+  excluirNota: id => {
+    const [ctx, xid] = partes(id), a = alvoNotas(ctx); if (!a) return;
+    const i = a.arr.findIndex(y => y.id === xid); if (i < 0) return;
+    const [rem] = a.arr.splice(i, 1); reg(`excluiu a anotação: ${rem.txt.slice(0, 80)}`, a.n.id);
+    save(); render(); if (a.it) formItem(a.n.id, a.it.id); else closeSheet();
+    toastAcao('Excluída', 'Desfazer', () => { a.arr.splice(i, 0, rem); save(); render(); });
+  },
+  novaNota: () => formNotaRapida(),
+  salvarNotaRapida: () => {
+    const n = nd(val('qNd')), txt = val('qTxt').trim(); if (!n) return;
+    if (!txt) { toast('Escreva a anotação'); return; }
+    const tar = $('#qTar').checked;
+    novaNota(n.notas, txt, tar, tar ? val('qData') : null, tar ? val('qHora') : null);
+    reg(`${tar ? 'criou a tarefa' : 'anotou'}: ${txt.length > 80 ? txt.slice(0, 78) + '…' : txt}`, n.id);
+    save(); closeSheet(); render(); toast(tar ? 'Tarefa salva' : 'Anotação salva');
+  },
+
+  indPer: v => { ui.indPer = +v; render(); },
+  exportarXlsx: () => formExcel(),
+  gerarExcel: () => baixarExcel(),
+
+  /* NDs recebidas */
+  novaRec: () => formRec(null),
+  abrirRec: id => { if (!S.recs.some(r => r.id === id)) return; formRec(id); },
+  salvarRec: () => {
+    const d = { obra: val('rcObra'), comp: val('rcComp'), num: val('rcNum').trim(), receb: val('rcReceb') };
+    if (!/^\d{4}-\d{2}$/.test(d.comp)) { toast('Escolha a competência'); return; }
+    if (!d.receb) { toast('Informe a data de recebimento'); return; }
+    const o = obra(d.obra);
+    if (RC.existe) {
+      const r = S.recs.find(x => x.id === RC.id); Object.assign(r, d); if (r.hist[0] && r.hist[0].st === 'analise') r.hist[0].em = d.receb;
+      reg(`editou a ND recebida da ${obraNome(o)}${d.num ? ' (ND ' + d.num + ')' : ''}`);
+      save(); render(); drawRec(); toast('Dados salvos'); return;
+    }
+    S.recs.push({ id: RC.id, ...d, st: 'analise', por: EU.uid, hist: [{ id: uid(), st: 'analise', em: d.receb, por: EU.uid }] });
+    reg(`registrou ND recebida da ${obraNome(o)}${d.num ? ' (ND ' + d.num + ')' : ''}`);
+    RC.existe = true; save(); render(); drawRec(); toast('ND recebida registrada');
+  },
+  recPasso: st => {
+    const r = S.recs.find(x => x.id === RC.id); if (!r) return;
+    const em = val('rcData') || todayStr(), obs = st === 'revisao' ? val('rcObs').trim() : '';
+    r.st = st; r.hist.push({ id: uid(), st, em, por: EU.uid, ...(obs ? { obs } : {}) });
+    reg(`ND recebida da ${obraNome(obra(r.obra))}${r.num ? ' (ND ' + r.num + ')' : ''}: ${REC_ST[st].acao.toLowerCase()}`);
+    save(); render(); drawRec(); toast(REC_ST[st].acao);
+  },
+  recDesfazer: hid => {
+    const r = S.recs.find(x => x.id === RC.id); if (!r || r.hist.length < 2) return;
+    r.hist = r.hist.filter(h => h.id !== hid); r.st = recUlt(r).st; save(); render(); drawRec();
+  },
+  excluirRec: () => confirmar('Excluir o registro desta ND recebida?', 'Excluir', () => {
+    const r = S.recs.find(x => x.id === RC.id); S.recs = S.recs.filter(x => x.id !== RC.id);
+    if (r) reg(`excluiu a ND recebida da ${obraNome(obra(r.obra))}${r.num ? ' (ND ' + r.num + ')' : ''}`);
+    save(); closeSheet(); render(); toast('Excluída');
+  }),
+
+  /* etapas */
+  novaEtapa: () => formEtapa(null),
+  editEtapa: id => formEtapa(id),
+  ePapel: p => { E.nome = val('eNome'); E.papel = p; drawEtapa(); },
+  salvarEtapa: () => {
+    E.nome = val('eNome').trim(); if (!E.nome) { toast('Dê um nome à etapa'); return; }
+    const { novo, ...d } = E, i = S.etapas.findIndex(e => e.id === d.id);
+    if (i >= 0) S.etapas[i] = { ...S.etapas[i], ...d }; else S.etapas.push(d);
+    reg(`${novo ? 'criou' : 'editou'} a etapa "${d.nome}"`);
+    save(); closeSheet(); render(); toast('Etapa salva');
+  },
+  excluirEtapa: () => {
+    if (S.nds.some(n => n.etapa === E.id)) return;
+    if (S.etapas.length <= 2) { toast('Mantenha ao menos duas etapas'); return; }
+    confirmar(`Excluir a etapa "${E.nome}"? O histórico das NDs antigas mostrará "Etapa removida".`, 'Excluir', () => { S.etapas = S.etapas.filter(e => e.id !== E.id); reg(`excluiu a etapa "${E.nome}"`); save(); closeSheet(); render(); });
+  },
+  etMv: id => {
+    const [eid, d] = partes(id), ord = etapas(), i = ord.findIndex(e => e.id === eid), j = i + +d; if (j < 0 || j >= ord.length) return;
+    ord.forEach((e, k) => e.ord = k + 1); [ord[i].ord, ord[j].ord] = [ord[j].ord, ord[i].ord];
+    save(); render();
+  },
+
+  /* folgas */
+  novaFolga: formFolga,
+  salvarFolga: () => {
+    const de = val('fgDe'), ate = val('fgAte') || de, nome = val('fgNome').trim() || 'Folga';
+    if (!de || ate < de) { toast('Confira as datas'); return; }
+    const c = cfgRef(); let d = de, g = 0;
+    while (d <= ate && g++ < 60) { if (!c.extras.some(x => x.data === d)) c.extras.push({ id: uid(), data: d, nome }); d = addD(d, 1); }
+    reg(`adicionou folga: ${nome} (${dm(de)}${ate !== de ? ' a ' + dm(ate) : ''})`);
+    save(); closeSheet(); ui.verFer = true; render(); toast('Folga adicionada');
+  },
+  remFolga: id => { const c = cfgRef(); c.extras = c.extras.filter(x => x.id !== id); save(); render(); },
+
+  /* notificações */
+  notifAtivar: async () => {
+    try {
+      const ok = await inscrever(true);
+      if (!ok) { toast('Permissão não concedida'); render(); return; }
+      await enviarFila(true); render(); toast('Notificações ativadas');
+    } catch (e) { toast('Não consegui ativar as notificações'); }
+  },
+  notifRemover: id => confirmar('Parar de mandar notificações para este aparelho?', 'Remover', () => { S.subs = S.subs.filter(x => x.id !== id); save(); closeSheet(); render(); enviarFila(true).catch(() => {}); }),
+  notifTeste: async () => {
+    try { await enviarFila(true, [{ tipo: 'teste', so: EU.uid, k: 'teste-' + Date.now(), at: Date.now(), msg: { title: 'NDs · Versátil', body: 'Notificação de teste. Está funcionando!', tag: 'teste', url: './' } }]); toast('Enviada. Deve chegar em até 1 minuto.'); }
+    catch (e) { toast('Não consegui enviar o teste'); }
+  },
+  exportar: () => exportar(),
+  importar: () => $('#fileImp').click(),
+
+  /* administração */
+  travarAdm: async () => { await esquecerAdm(); render(); toast('Administração travada'); },
+  novoUser: () => formUser(null),
+  editUser: id => formUser(id),
+  salvarUser: async () => {
+    const nome = val('ufNome').trim(), login = val('ufLogin').trim().toLowerCase(), cg = val('ufCargo');
+    if (!nome) { toast('Informe o nome'); return; }
+    if (!/^[a-z0-9._-]{2,30}$/.test(login)) { toast('Usuário: só letras, números, ponto, hífen ou _'); return; }
+    if (usuarios().some(u => u.id !== UF.id && norm(u.login) === norm(login))) { toast('Esse usuário já existe'); return; }
+    const novo = UF.novo;
+    if (await admFaz(() => mudarDir(d => {
+      const i = d.users.findIndex(u => u.id === UF.id);
+      if (i >= 0) Object.assign(d.users[i], { nome, login, cargo: cg });
+      else d.users.push({ id: UF.id, nome, login, cargo: cg, aprovado: false, criado: nowStr() });
+    }), novo ? 'Usuário criado' : 'Usuário atualizado')) {
+      reg(`${novo ? 'criou' : 'editou'} o usuário ${nome} (${login})`); save(); closeSheet(); render();
+      if (novo) openSheet(`${cab('Usuário criado')}<p style="margin-bottom:12px">Passe para <b>${esc(nome)}</b>:</p><div class="lst"><div class="r"><span>Endereço do app<small>${esc(location.href.split('?')[0].replace(/index\.html$/, ''))}</small></span></div><div class="r"><span>Usuário<small class="mono" style="font-size:13px;color:var(--ink)">${esc(login)}</small></span></div><div class="r"><span>Senha<small>a senha da equipe</small></span></div></div><p class="hint" style="margin-top:4px">No primeiro acesso, o pedido aparece aqui para você aprovar.</p><button class="btn pri full" data-act="fechar">Ok</button>`);
+    }
+  },
+  removerUser: id => confirmar(`Remover o acesso de ${nomeU(id)}? A pessoa sai do app no próximo uso. Para cortar de vez, troque também a senha da equipe.`, 'Remover', async () => {
+    if (await admFaz(() => mudarDir(d => { const u = d.users.find(x => x.id === id); u.removido = true; }), 'Acesso removido')) {
+      S.pedidos = S.pedidos.filter(p => p.id !== id); S.subs = S.subs.filter(x => x.uid !== id); reg(`removeu o acesso de ${nomeU(id)}`); save(); closeSheet(); render();
+    }
+  }),
+  reativarUser: async id => { if (await admFaz(() => mudarDir(d => { const u = d.users.find(x => x.id === id); delete u.removido; u.aprovado = false; }), 'Reativado. Aprove no próximo acesso.')) { reg(`reativou ${nomeU(id)}`); save(); closeSheet(); render(); } },
+  reaprovar: async id => { if (await admFaz(() => mudarDir(d => { d.users.find(x => x.id === id).aprovado = false; }), 'Vai precisar de nova aprovação')) { S.pedidos = S.pedidos.filter(p => p.id !== id); save(); closeSheet(); render(); } },
+  aprovar: async id => { if (await admFaz(() => mudarDir(d => { d.users.find(x => x.id === id).aprovado = true; }), `${nomeU(id)} aprovado`)) { S.pedidos = S.pedidos.filter(p => p.id !== id); reg(`aprovou o acesso de ${nomeU(id)}`); save(); render(); } },
+  recusar: id => confirmar(`Recusar o acesso de ${nomeU(id)}? O usuário fica removido.`, 'Recusar', async () => {
+    if (await admFaz(() => mudarDir(d => { d.users.find(x => x.id === id).removido = true; }), 'Acesso recusado')) { S.pedidos = S.pedidos.filter(p => p.id !== id); reg(`recusou o acesso de ${nomeU(id)}`); save(); closeSheet(); render(); }
+  }),
+  novoCargo: () => formCargo(null),
+  editCargo: id => formCargo(id),
+  salvarCargo: async () => {
+    const nome = val('cgNome').trim(); if (!nome) { toast('Dê um nome ao cargo'); return; }
+    if (cargos().some(c => c.id !== CG.id && norm(c.nome) === norm(nome))) { toast('Esse cargo já existe'); return; }
+    if (await admFaz(() => mudarDir(d => { const c = d.cargos.find(x => x.id === CG.id); if (c) c.nome = nome; else d.cargos.push({ id: CG.id, nome, avisos: CG.avisos }); }), 'Cargo salvo')) { ui.admTab = 'cargos'; closeSheet(); render(); }
+  },
+  excluirCargo: () => confirmar(`Excluir o cargo "${CG.nome}"?`, 'Excluir', async () => { if (await admFaz(() => mudarDir(d => { d.cargos = d.cargos.filter(c => c.id !== CG.id); }), 'Cargo excluído')) closeSheet(); }),
+  reassinar: () => admFaz(() => mudarDir(() => {}), 'Lista regravada'),
+  formTrocarSenha: () => { if (!ADMK) { toast('Desbloqueie a administração primeiro'); return; } formTrocarSenha(); },
+  trocarSenha: async () => {
+    const a = val('tsNova'), b = val('tsNova2');
+    if (a.length < 10) { toast('Use pelo menos 10 caracteres'); return; }
+    if (a !== b) { toast('As senhas não são iguais'); return; }
+    ocupado('tsBtn', 'Trocando…');
+    try { await trocarSenha(a); closeSheet(); render(); openSheet(`${cab('Senha trocada')}<p style="margin-bottom:16px">Pronto. Passe a senha nova para quem continua na equipe. Os outros aparelhos vão pedir para entrar de novo.</p><button class="btn pri full" data-act="fechar">Ok</button>`); }
+    catch (e) { ocupado('tsBtn'); toast(e.message || 'Não consegui trocar a senha'); }
+  },
+  formSenhaAdm: () => formSenhaAdm(),
+  trocarSenhaAdm: async () => {
+    const atual = val('saAtual'), a = val('saNova'), b = val('saNova2');
+    if (a.length < 8) { toast('Use pelo menos 8 caracteres'); return; }
+    if (a !== b) { toast('As senhas novas não são iguais'); return; }
+    ocupado('saBtn', 'Trocando…');
+    try {
+      const rec = S.sis.find(x => x.id === 'adm');
+      const jwk = JSON.parse(dec.decode(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: unb64(rec.priv.iv) }, await aesDeSenha(atual, rec.priv.salt), unb64(rec.priv.ct))));
+      const salt = b64(crypto.getRandomValues(new Uint8Array(16))), iv = crypto.getRandomValues(new Uint8Array(12));
+      const ct = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, await aesDeSenha(a, salt), enc.encode(JSON.stringify(jwk))));
+      rec.priv = { salt, iv: b64(iv), ct: b64(ct) };
+      save(); closeSheet(); toast('Senha de administrador trocada');
+    } catch (e) { ocupado('saBtn'); toast('Senha atual incorreta'); }
+  },
+  formV1: () => { UI_V1 = 'juntar'; formV1(); },
+  v1Modo: m => { UI_V1 = m; document.querySelectorAll('#v1Modo button').forEach(b => b.classList.toggle('on', b.dataset.id === m)); },
+  importarV1: async () => {
+    const senha = val('v1Senha'); if (!senha) { toast('Digite a senha da v1'); return; }
+    ocupado('v1Btn', 'Buscando…');
+    try {
+      const d = await lerV1(senha);
+      const r = importarDados(d, UI_V1 === 'subst'); closeSheet(); render();
+      toast(`Importado: ${plural(r.obras, 'obra')}, ${plural(r.nds, 'ND')}, ${plural(r.recs, 'recebida')}`);
+    } catch (e) { ocupado('v1Btn'); toast(e.message && e.message.length < 80 ? e.message : 'Não consegui ler os dados da v1'); }
+  },
+};
+
+/* ---------- eventos ---------- */
+document.addEventListener('click', e => {
+  const el = e.target.closest('[data-act]'); if (!el || el.disabled) return;
+  const fn = A[el.dataset.act]; if (fn) { e.preventDefault(); e.stopPropagation(); fn(el.dataset.id, el); }
+});
+document.addEventListener('submit', async e => {
+  const f = e.target.dataset.form; if (!f) return;
+  e.preventDefault();
+  if (f === 'login') {
+    const login = val('lgUser'), senha = val('lgSenha');
+    AUTH = { tela: 'carregando', txt: 'Entrando…', login }; renderAuth();
+    try { await entrar(login, senha); AUTH = { tela: 'login' }; render(); }
+    catch (err) { AUTH = { tela: 'login', msg: err.message || 'Não consegui entrar.', login }; renderAuth(); }
+  }
+  if (f === 'config') {
+    const d = { nome: val('cfNome').trim(), login: val('cfLogin').trim().toLowerCase(), senha: val('cfSenha'), senhaAdm: val('cfAdm') };
+    const erro = !d.nome ? 'Informe seu nome.' : !/^[a-z0-9._-]{2,30}$/.test(d.login) ? 'Usuário: só letras, números, ponto, hífen ou _.' : d.senha.length < 10 ? 'A senha da equipe precisa de pelo menos 10 caracteres.'
+      : d.senha !== val('cfSenha2') ? 'As senhas da equipe não são iguais.' : d.senhaAdm.length < 8 ? 'A senha de administrador precisa de pelo menos 8 caracteres.'
+      : d.senhaAdm !== val('cfAdm2') ? 'As senhas de administrador não são iguais.' : d.senhaAdm === d.senha ? 'Use uma senha de administrador diferente da senha da equipe.' : '';
+    if (erro) { AUTH = { tela: 'config', msg: erro }; renderAuth(); return; }
+    AUTH = { tela: 'carregando', txt: 'Configurando…' }; renderAuth();
+    try { await configurar(d); AUTH = { tela: 'login' }; ui.tab = 'usuarios'; ui.admTab = 'seg'; render(); toast('Pronto. Agora traga os dados da v1.'); }
+    catch (err) { AUTH = { tela: 'config', msg: err.message || 'Não consegui configurar.' }; renderAuth(); }
+  }
+  if (f === 'adm') {
+    const b = e.target.querySelector('button'); b.disabled = true; b.textContent = 'Conferindo…';
+    try { await desbloquearAdm(val('admSenha')); render(); toast('Administração desbloqueada'); }
+    catch (err) { b.disabled = false; b.textContent = 'Desbloquear'; toast('Senha de administrador incorreta'); }
+  }
+});
+document.addEventListener('change', async e => {
+  const t = e.target;
+  if (t.id === 'fileImp' && t.files[0]) { importarArquivo(t.files[0]); t.value = ''; return; }
+  if (t.dataset.tg) { const d = $('#nData-' + t.dataset.tg); if (d) { d.hidden = !t.checked; if (t.checked && !d.value) d.value = todayStr(); } return; }
+  if (t.id === 'ntTar') { $('#ntQuando').hidden = !t.checked; return; }
+  if (t.id === 'qTar') { $('#qQuando').hidden = !t.checked; return; }
+  if (t.dataset.sel === 'ndsObra') { ui.ndsObra = t.value; render(); return; }
+  if (t.dataset.redraw === 'nd') { lerND(); const o = obra(N.obra); N.num = proxNum(o); N.cats = o.cats.map(c => c.id); drawND(); return; }
+  if (t.dataset.aviso) {
+    const [cid, k] = partes(t.dataset.aviso), v = t.checked;
+    await admFaz(() => mudarDir(d => { const c = d.cargos.find(x => x.id === cid); c.avisos ??= {}; c.avisos[k] = v; }));
+    return;
+  }
+  if (t.dataset.it) {
+    const [nid, iid] = partes(t.dataset.it), it = nd(nid)?.itens.find(x => x.id === iid); if (!it) return;
+    if (t.id === 'itPara') it.solPara = t.value.trim();
+    if (t.id === 'itSolEm' && t.value) it.solEm = t.value;
+    if (t.id === 'itRecEm' && t.value) it.recEm = t.value;
+    if (t.id === 'itLanEm' && t.value) it.lanEm = t.value;
+    save(); render(); if (t.id === 'itSolEm') formItem(nid, iid);
+    return;
+  }
+  if (t.dataset.cfg) {
+    const c = cfgRef(), k = t.dataset.cfg;
+    if (t.type === 'number') { const v = Math.round(+t.value); const lim = { prazoDia: [1, 28], avisoDias: [0, 20], respDias: [1, 30], docDias: [1, 30], recDias: [1, 30] }[k]; if (!(v >= lim[0] && v <= lim[1])) { toast(`Use um número de ${lim[0]} a ${lim[1]}`); render(); return; } c[k] = v; }
+    else if (k === 'semDia') c[k] = +t.value;
+    else if (t.value) c[k] = t.value;
+    reg('alterou os ajustes de prazos e avisos');
+    save(); render(); toast('Ajuste salvo'); return;
+  }
+  if (t.dataset.cfgc) { const c = cfgRef(); c[t.dataset.cfgc] = t.checked; save(); render(); return; }
+});
+document.addEventListener('input', e => { if (e.target.id === 'bq') { ui.bq = e.target.value; $('#bres').innerHTML = resultadosBusca(); } });
+document.addEventListener('keydown', e => {
+  if (e.key === 'Escape' && $('.sheet.show')) { closeSheet(); return; }
+  if (!logado() || $('#app').hidden) return;
+  if ((e.metaKey || e.ctrlKey) && (e.key === 'k' || e.key === 'K')) { e.preventDefault(); A.abrirBusca(); return; }
+  if (e.key === 'Enter' && (e.metaKey || e.ctrlKey) && e.target.tagName === 'TEXTAREA') {
+    const b = e.target.closest('.addnota')?.querySelector('[data-act=addNota]') || $('.sheet.show .btn.pri.full'); if (b) { e.preventDefault(); b.click(); }
+    return;
+  }
+  if (e.key === 'Enter' && e.target.id === 'oCat') { e.preventDefault(); A.oAddCat(); return; }
+  const digitando = /INPUT|TEXTAREA|SELECT/.test(e.target.tagName);
+  if (digitando || e.metaKey || e.ctrlKey || e.altKey || $('.sheet.show')) return;
+  if (e.key === 'n' || e.key === 'N') { e.preventDefault(); A.novaNota(); }
+  if (e.key === '/') { e.preventDefault(); A.abrirBusca(); }
+});
+document.addEventListener('visibilitychange', () => { if (!document.hidden && logado()) { if (marcarAcesso()) save(); sincronizar(); } });
+window.addEventListener('online', () => logado() && sincronizar());
+
+/* =========================================================
+   INÍCIO
+   ========================================================= */
+(async () => {
+  load();
+  if (logado()) {
+    await validarDir();
+    if (souAdm()) await recuperarAdm();
+    if (eu() && marcarAcesso()) save();
+  }
+  const q = new URLSearchParams(location.search), qnd = q.get('nd'), qrec = q.get('rec');
+  if (qnd || qrec) history.replaceState(null, '', location.pathname);
+  if (qnd && logado() && nd(qnd)) ui.view = { t: 'nd', id: qnd };
+  render();
+  if (qrec && logado() && S.recs.some(r => r.id === qrec)) { ui.tab = 'recebidas'; render(); formRec(qrec); }
+  if (logado()) {
+    sincronizar(); agendarFila(4000);
+    if (pushOk() && Notification.permission === 'granted') inscrever(false).catch(() => {});
+  }
+  setInterval(() => { if (!document.hidden && logado()) sincronizar(); }, 45000);
+  if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
+  if ('serviceWorker' in navigator && window.self === window.top && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
+})();
