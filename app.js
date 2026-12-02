@@ -2,7 +2,7 @@
 /* =========================================================
    NDs · Versátil — versão 2 (multiusuário)
    ========================================================= */
-const VERSAO = '2.1.2';
+const VERSAO = '2.1.3';
 const KEY = 'nds2.dados', KEY_SYNC = 'nds2.sync', KEY_EU = 'nds2.eu', KEY_DIR = 'nds2.dirOk', KEY_PIN = 'nds2.admPub';
 const SALT = 'versatil-nds-v2', SALT_V1 = 'versatil-nds-v1';
 const SYNC_URL = 'https://caderno-sync.lc-br.workers.dev';
@@ -1878,11 +1878,12 @@ function celula(oid, emp, comp) {
   return { tipo: 'vazio', st: null, valor: null, ref: null };
 }
 const linhasStatus = () => obrasOrd().map(o => ({ o, emps: ['v', ...empresas(o).map(e => e.id)] }));
-function somaStatus(soObra) {
-  const t = { receber: 0, nReceber: 0, pagar: 0, nPagar: 0, env: 0, aguard: 0 };
+function somaStatus(soObra, ano) {
+  const t = { receber: 0, nReceber: 0, pagar: 0, nPagar: 0, env: 0, aguard: 0, totV: 0, nTotV: 0, totC: 0, nTotC: 0 };
   const vistos = new Set();
   const conta = (emp, c) => {
     if (!c.st) return;
+    if (c.valor != null) { if (emp === 'v') { t.totV += c.valor; t.nTotV++; } else { t.totC += c.valor; t.nTotC++; } }
     if (c.st === 'aprov') { if (emp === 'v') { t.receber += c.valor || 0; t.nReceber++; } else { t.pagar += c.valor || 0; t.nPagar++; } }
     if (c.st === 'env') t.env++;
     if (c.st === 'aguard') t.aguard++;
@@ -1893,7 +1894,7 @@ function somaStatus(soObra) {
     for (const n of S.nds) if (n.obra === o.id) comps.add(n.comp);
     for (const r of S.recs) if (r.obra === o.id) comps.add(r.comp);
     for (const g of S.grade) if (g.obra === o.id) comps.add(g.comp);
-    for (const emp of emps) for (const comp of comps) { const k = o.id + emp + comp; if (vistos.has(k)) continue; vistos.add(k); conta(emp, celula(o.id, emp, comp)); }
+    for (const emp of emps) for (const comp of comps) { if (ano && !comp.startsWith(ano + '-')) continue; const k = o.id + emp + comp; if (vistos.has(k)) continue; vistos.add(k); conta(emp, celula(o.id, emp, comp)); }
   }
   return t;
 }
@@ -1909,7 +1910,7 @@ function anosStatus() {
 function vStatus() {
   ui.stAno ??= null;
   if (ui.stObra && !obra(ui.stObra)) ui.stObra = '';
-  const meses = mesesStatus(), t = somaStatus(ui.stObra), atual = compPadrao(), linhas = linhasStatus();
+  const meses = mesesStatus(), t = somaStatus(ui.stObra, ui.stTotAno), atual = compPadrao(), linhas = linhasStatus();
   const legenda = ORD_CEL.map(k => `<span class="lg"><i class="sw ${k}"></i>${ST_CEL[k].nome}</span>`).join('');
   const per = `<div class="seg"><button class="${!ui.stAno ? 'on' : ''}" data-act="stAno" data-id="">12 meses</button>${anosStatus().map(a => `<button class="${ui.stAno === a ? 'on' : ''}" data-act="stAno" data-id="${a}">${a}</button>`).join('')}</div>`;
   if (!linhas.length) return `<div class="ph"><div><h1>Status</h1></div></div><div class="card"><div class="empty">Cadastre as obras para ver o status.</div></div>`;
@@ -1922,8 +1923,9 @@ function vStatus() {
     }).join('')}</tr>`).join('');
   }).join('');
   return `<div class="ph"><div><h1>Status</h1><p>Valor e situação de cada ND por mês. Atualiza sozinho com o andamento das NDs.</p></div><div class="sp"></div><div class="acts"><select data-sel="stPrec" aria-label="Precisão dos valores" style="width:auto;height:32px">${PRECISOES.map(([k, t]) => `<option value="${k}" ${PREC === k ? 'selected' : ''}>Valores: ${t}</option>`).join('')}</select>${per}</div></div>
-  <div class="kfil"><label for="stObraSel">Totais de</label><select id="stObraSel" data-sel="stObra" style="width:auto;height:30px"><option value="">Todas as obras</option>${obrasOrd().map(o => `<option value="${o.id}" ${ui.stObra === o.id ? 'selected' : ''}>${esc(obraNome(o))}${o.consorcio ? ' · ' + esc(o.consorcio) : ''}</option>`).join('')}</select></div>
-  <div class="kpis k3">
+  <div class="kfil"><label for="stObraSel">Totais de</label><select id="stObraSel" data-sel="stObra" style="width:auto;height:30px"><option value="">Todas as obras</option>${obrasOrd().map(o => `<option value="${o.id}" ${ui.stObra === o.id ? 'selected' : ''}>${esc(obraNome(o))}${o.consorcio ? ' · ' + esc(o.consorcio) : ''}</option>`).join('')}</select><label for="stTotAno">Período</label><select id="stTotAno" data-sel="stTotAno" style="width:auto;height:30px"><option value="">Todo o histórico</option>${anosStatus().map(a => `<option value="${a}" ${String(ui.stTotAno) === String(a) ? 'selected' : ''}>${a}</option>`).join('')}</select></div>
+  <div class="kpis">
+    <div class="kpi"><div class="l">Valor total das NDs</div><div class="v num">${brl(t.totV)}</div><div class="h">${plural(t.nTotV, 'ND', 'NDs')} da Versátil · consorciadas: ${brl(t.totC)}</div></div>
     <div class="kpi"><div class="l">A receber das consorciadas</div><div class="v num">${brl(t.receber)}</div><div class="h">${plural(t.nReceber, 'ND aprovada', 'NDs aprovadas')} da Versátil, não pagas</div></div>
     <div class="kpi"><div class="l">A pagar às consorciadas</div><div class="v num">${brl(t.pagar)}</div><div class="h">${plural(t.nPagar, 'ND aprovada', 'NDs aprovadas')} das consorciadas, não pagas</div></div>
     <div class="kpi"><div class="l">Em andamento</div><div class="v num">${t.env + t.aguard}</div><div class="h">${t.env} aguardando aprovação · ${t.aguard} aguardando envio</div></div>
@@ -2547,6 +2549,7 @@ document.addEventListener('change', async e => {
   if (t.id === 'ntTar') { $('#ntQuando').hidden = !t.checked; return; }
   if (t.id === 'qTar') { $('#qQuando').hidden = !t.checked; return; }
   if (t.dataset.sel === 'ndsObra') { ui.ndsObra = t.value; render(); return; }
+  if (t.dataset.sel === 'stTotAno') { ui.stTotAno = t.value; render(); return; }
   if (t.dataset.sel === 'stObra') { ui.stObra = t.value; render(); return; }
   if (t.dataset.sel === 'stPrec') { PREC = t.value; try { localStorage.setItem('nds2.stPrec', PREC); } catch (e) {} render(); return; }
   if (t.dataset.redraw === 'nd') { lerND(); const o = obra(N.obra); N.num = proxNum(o); N.cats = o.cats.map(c => c.id); drawND(); return; }
