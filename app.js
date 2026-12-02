@@ -2,7 +2,7 @@
 /* =========================================================
    NDs · Versátil — versão 2 (multiusuário)
    ========================================================= */
-const VERSAO = '2.2.1';
+const VERSAO = '2.2.2';
 const KEY = 'nds2.dados', KEY_SYNC = 'nds2.sync', KEY_EU = 'nds2.eu', KEY_DIR = 'nds2.dirOk', KEY_PIN = 'nds2.admPub';
 const SALT = 'versatil-nds-v2', SALT_V1 = 'versatil-nds-v1';
 const SYNC_URL = 'https://caderno-sync.lc-br.workers.dev';
@@ -1984,7 +1984,50 @@ function vStatus() {
     <div class="ch"><div class="legenda">${legenda}</div><div class="sp"></div><span class="c">${esc(descFiltros())}</span></div>
     <div class="tw stw"><table class="stt p-${PREC}"><thead><tr><th class="stk"></th>${meses.map(m => `<th class="${m === atual ? 'cur' : ''}">${mesCurto(m)}</th>`).join('')}<th class="tot">Total</th></tr></thead><tbody>${corpo}</tbody></table></div>
   </div>
-  <p class="muted" style="font-size:12.5px;margin-top:10px">Clique numa célula para ver o valor, marcar como paga e anexar o PDF. A linha da Versátil vem das NDs emitidas, e as das consorciadas, das NDs recebidas. A coluna Total soma só o que passa pelos filtros.</p>`;
+  ${vPdfsStatus()}
+  <p class="muted" style="font-size:12.5px;margin-top:10px">Clique numa célula para ver o valor, marcar como paga, anexar ou baixar o PDF. A linha da Versátil vem das NDs emitidas, e as das consorciadas, das NDs recebidas. A coluna Total soma só o que passa pelos filtros.</p>`;
+}
+
+/* ---------- PDFs anexados (respeita os filtros) ---------- */
+function pdfsFiltrados() {
+  const out = [];
+  for (const { o, emps } of linhasFiltradas()) for (const emp of emps) for (const m of mesesStatus()) {
+    const c = celula(o.id, emp, m);
+    if (!c.ref || !passaSt(c.st)) continue;
+    for (const a of anexosDe(c.ref)) out.push({ a, o, emp, m });
+  }
+  return out.sort((x, y) => y.m.localeCompare(x.m) || obraNome(x.o).localeCompare(obraNome(y.o)) || (x.emp === 'v' ? -1 : y.emp === 'v' ? 1 : 0));
+}
+function vPdfsStatus() {
+  const l = pdfsFiltrados();
+  return `<div class="card" style="margin-top:16px"><div class="ch"><h3>PDFs anexados</h3><span class="c">${plural(l.length, 'arquivo')} nos filtros atuais</span><div class="sp"></div>
+    ${l.length > 1 ? `<button class="btn sm" data-act="baixTodos" ${BAIXANDO ? 'disabled' : ''}>${ico('download')}${BAIXANDO ? `Preparando ${BAIXANDO}…` : 'Baixar todos (.zip)'}</button>` : ''}</div>
+    ${l.length ? `<div class="tw"><table><thead><tr><th>Mês</th><th>Obra</th><th>Empresa</th><th>Arquivo</th><th></th></tr></thead><tbody>
+      ${l.map(({ a, o, emp, m }) => `<tr><td>${mesCurto(m)}</td><td>${esc(obraNome(o))}</td><td>${esc(empNome(o, emp))}</td><td class="hide-m">${esc(a.nome)} <span class="muted">· ${tamTxt(a.tam)}</span></td>
+        <td style="text-align:right;white-space:nowrap"><button class="btn sm ghost" data-act="abrirArq" data-id="${a.id}">Abrir</button> <button class="btn sm" data-act="baixArq" data-id="${a.id}">${ico('download')}Baixar</button></td></tr>`).join('')}
+    </tbody></table></div>` : `<div class="empty">Nenhum PDF anexado no período e nas obras filtrados.</div>`}</div>`;
+}
+let BAIXANDO = '';
+async function baixarTodosPdfs() {
+  const l = pdfsFiltrados(); if (!l.length || BAIXANDO) return;
+  const arqs = [], usados = new Set();
+  try {
+    for (let i = 0; i < l.length; i++) {
+      BAIXANDO = `${i + 1} de ${l.length}`; render();
+      const { a, o, emp, m } = l[i];
+      const dados = new Uint8Array(await (await baixarArquivo(a)).arrayBuffer());
+      let nome = `${obraNome(o)} - ${empNome(o, emp)} - ${mesCurto(m).replace('/', '-')} - ${a.nome}`.replace(/[\\/:*?"<>|]/g, '-');
+      if (!/\.pdf$/i.test(nome)) nome += '.pdf';
+      let n = nome, k = 2; while (usados.has(n)) n = nome.replace(/\.pdf$/i, ` (${k++}).pdf`); usados.add(n);
+      arqs.push({ nome: n, dados });
+    }
+    const { de, ate } = periodoStatus();
+    const blob = new Blob([zipar(arqs)], { type: 'application/zip' }), nome = `PDFs NDs ${ui.stObra ? obraNome(obra(ui.stObra)) + ' ' : ''}${de}${de !== ate ? ' a ' + ate : ''}.zip`;
+    BAIXANDO = ''; render();
+    const file = new File([blob], nome, { type: 'application/zip' });
+    if (ehIOS && navigator.canShare && navigator.canShare({ files: [file] })) { try { await navigator.share({ files: [file] }); } catch (e) {} return; }
+    baixar(blob, nome); toast(`${plural(arqs.length, 'PDF')} baixados`);
+  } catch (e) { BAIXANDO = ''; render(); toast('Não consegui baixar os arquivos'); }
 }
 
 /* ---------- Excel da aba Status (respeita os filtros) ---------- */
@@ -2092,7 +2135,7 @@ let ENVIANDO = null;
 function blocoArquivos(ref) {
   const l = anexosDe(ref);
   return `<div class="arqs">${l.map(a => `<div class="arq"><span class="ai">PDF</span><span class="an"><b>${esc(a.nome)}</b><small>${tamTxt(a.tam)} · ${esc(primeiro(a.por))} · ${dmh(a.em)}</small></span>
-      <button class="btn sm" data-act="abrirArq" data-id="${a.id}">Abrir</button><button class="btn sm ghost" data-act="remArq" data-id="${a.id}" aria-label="Remover">${ico('x')}</button></div>`).join('')}
+      <button class="btn sm ghost" data-act="abrirArq" data-id="${a.id}">Abrir</button><button class="btn sm" data-act="baixArq" data-id="${a.id}">${ico('download')}Baixar</button><button class="btn sm ghost" data-act="remArq" data-id="${a.id}" aria-label="Remover">${ico('x')}</button></div>`).join('')}
     ${ENVIANDO && ENVIANDO.ref === ref ? `<div class="arq"><span class="ai">…</span><span class="an"><b>${esc(ENVIANDO.nome)}</b><small>Enviando ${ENVIANDO.pct}%</small></span></div>` : ''}
     <button class="btn full" data-act="anexar" data-id="${ref}" ${ENVIANDO ? 'disabled' : ''}>${ico('plus')}Anexar PDF</button></div>`;
 }
@@ -2149,6 +2192,15 @@ async function abrirArquivo(id) {
     if (janela) janela.location.href = url; else baixar(blob, a.nome);
     setTimeout(() => URL.revokeObjectURL(url), 60000);
   } catch (e) { if (janela) janela.close(); toast('Não consegui abrir o arquivo'); }
+}
+async function salvarArquivo(id) {
+  const a = S.anexos.find(x => x.id === id); if (!a) return;
+  toast('Baixando…');
+  try {
+    const blob = await baixarArquivo(a), file = new File([blob], a.nome, { type: 'application/pdf' });
+    if (ehIOS && navigator.canShare && navigator.canShare({ files: [file] })) { try { await navigator.share({ files: [file] }); } catch (e) {} return; }
+    baixar(blob, a.nome); toast('PDF baixado');
+  } catch (e) { toast('Não consegui baixar o arquivo'); }
 }
 async function removerArquivo(id) {
   const a = S.anexos.find(x => x.id === id); if (!a) return;
@@ -2242,6 +2294,8 @@ const A2 = {
   celCriarRec: () => { const { oid, emp, comp } = CEL; formRec(null, { obra: oid, emp, comp }); },
   anexar: ref => { const f = $('#fileAnexo'); f.dataset.ref = ref; f.click(); },
   abrirArq: id => abrirArquivo(id),
+  baixArq: id => salvarArquivo(id),
+  baixTodos: () => baixarTodosPdfs(),
   remArq: id => { const a = S.anexos.find(x => x.id === id); if (!a) return; const R = REDRAW; confirmar(`Remover o arquivo ${a.nome}?`, 'Remover', () => { removerArquivo(id); if (R) { REDRAW = R; R(); } else closeSheet(); }); },
   importarStatusArq: () => $('#fileStatus').click(),
 };
