@@ -2,7 +2,7 @@
 /* =========================================================
    NDs · Versátil — versão 2 (multiusuário)
    ========================================================= */
-const VERSAO = '2.2.2';
+const VERSAO = '2.2.3';
 const KEY = 'nds2.dados', KEY_SYNC = 'nds2.sync', KEY_EU = 'nds2.eu', KEY_DIR = 'nds2.dirOk', KEY_PIN = 'nds2.admPub';
 const SALT = 'versatil-nds-v2', SALT_V1 = 'versatil-nds-v1';
 const SYNC_URL = 'https://caderno-sync.lc-br.workers.dev';
@@ -121,6 +121,9 @@ const feriado = ds => feriados(+ds.slice(0, 4)).get(ds);
 const util = ds => { const w = dow(ds); return w !== 0 && w !== 6 && !feriado(ds); };
 function addUteis(ds, n) { let d = ds, c = 0, g = 0; while (c < n && g++ < 400) { d = addD(d, 1); if (util(d)) c++; } return d; }
 function uteisEntre(a, b) { let n = 0, d = a, g = 0; while (d < b && g++ < 800) { d = addD(d, 1); if (util(d)) n++; } return n; }
+const difUteis = (a, b) => b >= a ? uteisEntre(a, b) : -uteisEntre(b, a);
+function subUteis(ds, n) { let d = ds, c = 0, g = 0; while (c < n && g++ < 400) { d = addD(d, -1); if (util(d)) c++; } return d; }
+const nUteis = n => plural(n, 'dia útil', 'dias úteis');
 
 /* =========================================================
    DADOS
@@ -298,9 +301,9 @@ function alertas(asOf = todayStr()) {
   for (const o of obrasOrd()) {
     const n = ndDe(o.id, comp);
     if (n && foiEnviada(n)) continue;
-    const D = prazoData(comp), dif = diasEntre(asOf, D);
-    if (dif < 0) out.push({ sev: 'red', o: 0, txt: `${obraNome(o)}: ND de ${MESES[+comp.slice(5) - 1]} não enviada`, sub: `Prazo venceu dia ${dm(D)}, há ${plural(-dif, 'dia')}`, act: n ? 'abrirND' : 'abrirObra', id: n ? n.id : o.id });
-    else if (dif <= c.avisoDias) out.push({ sev: 'am', o: 1, txt: `${obraNome(o)}: ND de ${MESES[+comp.slice(5) - 1]} ${n ? 'ainda não enviada' : 'ainda não criada'}`, sub: dif === 0 ? `Prazo é hoje (${dm(D)})` : `Prazo ${dm(D)}, faltam ${plural(dif, 'dia')}`, act: n ? 'abrirND' : 'abrirObra', id: n ? n.id : o.id });
+    const D = prazoData(comp), dif = difUteis(asOf, D);
+    if (dif < 0) out.push({ sev: 'red', o: 0, txt: `${obraNome(o)}: ND de ${MESES[+comp.slice(5) - 1]} não enviada`, sub: `Prazo venceu dia ${dm(D)}, há ${nUteis(-dif)}`, act: n ? 'abrirND' : 'abrirObra', id: n ? n.id : o.id });
+    else if (dif <= c.avisoDias) out.push({ sev: 'am', o: 1, txt: `${obraNome(o)}: ND de ${MESES[+comp.slice(5) - 1]} ${n ? 'ainda não enviada' : 'ainda não criada'}`, sub: dif === 0 ? `Prazo é hoje (${dm(D)})` : `Prazo ${dm(D)}, faltam ${nUteis(dif)}`, act: n ? 'abrirND' : 'abrirObra', id: n ? n.id : o.id });
   }
   for (const n of S.nds) {
     if (n.comp >= comp || foiEnviada(n)) continue;
@@ -732,10 +735,10 @@ function vPainel() {
   const env = lista.filter(x => x.n && foiEnviada(x.n)).length, fim = lista.filter(x => x.n && concluida(x.n)).length;
   const corr = lista.filter(x => x.n && papel(x.n.etapa) === 'correcao');
   const semR = lista.filter(x => x.n && semResposta(x.n));
-  const D = prazoData(comp), dif = diasEntre(todayStr(), D);
+  const D = prazoData(comp), dif = difUteis(todayStr(), D);
   const prazoV = env === lista.length ? `<div class="v">OK</div><div class="h">Todas enviadas</div>`
-    : dif < 0 ? `<div class="v num late">${-dif} <small>dias</small></div><div class="h late">Venceu ${dm(D)}</div>`
-    : `<div class="v num">${dif} <small>${dif === 1 ? 'dia' : 'dias'}</small></div><div class="h">${dif === 0 ? 'É hoje' : `${SEMANA[dow(D)]}, ${dmy(D)}`}</div>`;
+    : dif < 0 ? `<div class="v num late">${-dif} <small>${-dif === 1 ? 'dia útil' : 'dias úteis'}</small></div><div class="h late">Venceu ${dm(D)}</div>`
+    : `<div class="v num">${dif} <small>${dif === 1 ? 'dia útil' : 'dias úteis'}</small></div><div class="h">${dif === 0 ? 'É hoje' : `${SEMANA[dow(D)]}, ${dmy(D)}`}</div>`;
   const al = alertas(), prox = tarefasAbertas().sort(ordTar).slice(0, 6);
   let filtrada = lista;
   if (ui.filtro === 'pend') filtrada = lista.filter(x => !x.n || !concluida(x.n));
@@ -772,7 +775,7 @@ function barraCheck(n) {
 }
 function flagsND(n) {
   const f = [], sr = semResposta(n), at = docsAtrasados(n).length, rod = n.rodadas.filter(r => r.res === 'correcao').length;
-  if (!foiEnviada(n) && diasEntre(todayStr(), prazoData(n.comp)) < 0) f.push(['bad', 'Prazo vencido']);
+  if (!foiEnviada(n) && difUteis(todayStr(), prazoData(n.comp)) < 0) f.push(['bad', 'Prazo vencido']);
   if (sr) f.push(['bad', `Sem resposta · ${plural(sr, 'dia útil', 'dias úteis')}`]);
   if (papel(n.etapa) === 'correcao' && rod) f.push(['', `${rod}ª rodada`]);
   if (at) f.push(['', plural(at, 'documento atrasado', 'documentos atrasados')]);
@@ -840,9 +843,9 @@ function vND(n) {
     return `<button class="st ${cls}" data-act="irEtapa" data-id="${n.id}|${e.id}" title="Mover para esta etapa">${esc(e.nome)}<small>${h && i <= iA ? dm(h.em) + extra : '&nbsp;'}</small></button>`;
   }).join('');
   const prox = proximas(n), tot = n.itens.length, ok = n.itens.filter(i => i.st === 'lan' || i.st === 'na').length;
-  const D = prazoData(n.comp), sr = semResposta(n), env = foiEnviada(n), dif = diasEntre(todayStr(), D);
+  const D = prazoData(n.comp), sr = semResposta(n), env = foiEnviada(n), dif = difUteis(todayStr(), D);
   const nNotas = n.notas.length, t = ui.ndTab;
-  const situacao = env ? `Enviada à consorciada ${dm(dataEnvio(n) || '')}` : `<span class="${dif < 0 ? 'late' : ''}">Prazo de envio ${dm(D)}${dif < 0 ? `, vencido há ${plural(-dif, 'dia')}` : dif <= 7 ? `, faltam ${plural(dif, 'dia')}` : ''}</span>`;
+  const situacao = env ? `Enviada à consorciada ${dm(dataEnvio(n) || '')}` : `<span class="${dif < 0 ? 'late' : ''}">Prazo de envio ${dm(D)}${dif < 0 ? `, vencido há ${nUteis(-dif)}` : dif <= 7 ? `, faltam ${nUteis(dif)}` : ''}</span>`;
   let corpo;
   if (t === 'envios') corpo = `<div class="card"><div class="ch"><h2>Envios à consorciada</h2><span class="c">${plural(n.rodadas.length, 'rodada')}</span></div>
       ${n.rodadas.length ? n.rodadas.map((r, i) => rowRodada(n, r, i)).join('') : `<div class="empty">Os envios aparecem aqui quando a ND passa para "${esc((ord.find(e => e.papel === 'resposta') || {}).nome || 'enviada')}".</div>`}</div>`;
@@ -1159,7 +1162,7 @@ function vAjustes() {
           <button class="mv" data-act="etMv" data-id="${e.id}|-1" ${i === 0 ? 'disabled' : ''} aria-label="Subir">↑</button><button class="mv" data-act="etMv" data-id="${e.id}|1" ${i === ord.length - 1 ? 'disabled' : ''} aria-label="Descer">↓</button></div>`).join('')}</div></div>
       <div class="card"><div class="ch"><h2>Prazos e avisos</h2></div><div class="rows">
         <div class="r"><span>Enviar à consorciada até o dia</span>${num('prazoDia', 1, 28)}</div>
-        <div class="r"><span>Avisar quantos dias antes do prazo</span>${num('avisoDias', 0, 20)}</div>
+        <div class="r"><span>Avisar quantos dias úteis antes do prazo</span>${num('avisoDias', 0, 20)}</div>
         <div class="r"><span>Consorciada sem resposta após<small>dias úteis</small></span>${num('respDias', 1, 30)}</div>
         <div class="r"><span>Documento não recebido após<small>dias úteis</small></span>${num('docDias', 1, 30)}</div>
         <div class="r"><span>ND recebida parada após<small>dias úteis</small></span>${num('recDias', 1, 30)}</div>
@@ -1639,7 +1642,7 @@ function filaPlana() {
     const D = prazoData(comp), falta = obrasOrd().filter(o => { const n = ndDe(o.id, comp); return !n || !foiEnviada(n); });
     if (!falta.length) continue;
     const lista = falta.map(o => o.num).join(', ');
-    if (c.avisoDias > 0) add('prazo', `p-${comp}-a`, addD(D, -c.avisoDias), c.alertaHora, { title: `Prazo das NDs: dia ${dm(D)}`, body: `Faltam ${plural(c.avisoDias, 'dia')}. Ainda não enviadas: obras ${lista}.`, tag: 'prazo', url: './' });
+    if (c.avisoDias > 0) add('prazo', `p-${comp}-a`, subUteis(D, c.avisoDias), c.alertaHora, { title: `Prazo das NDs: dia ${dm(D)}`, body: `Faltam ${nUteis(c.avisoDias)}. Ainda não enviadas: obras ${lista}.`, tag: 'prazo', url: './' });
     add('prazo', `p-${comp}-d`, D, c.alertaHora, { title: 'Prazo das NDs é hoje', body: `Ainda não enviadas: obras ${lista}.`, tag: 'prazo', url: './' });
   }
   for (const n of S.nds) {
