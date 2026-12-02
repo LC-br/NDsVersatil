@@ -2,7 +2,7 @@
 /* =========================================================
    NDs · Versátil — versão 2 (multiusuário)
    ========================================================= */
-const VERSAO = '2.3.2';
+const VERSAO = '2.3.3';
 const KEY = 'nds2.dados', KEY_SYNC = 'nds2.sync', KEY_EU = 'nds2.eu', KEY_DIR = 'nds2.dirOk', KEY_PIN = 'nds2.admPub';
 const SALT = 'versatil-nds-v2', SALT_V1 = 'versatil-nds-v1';
 const SYNC_URL = 'https://caderno-sync.lc-br.workers.dev';
@@ -47,7 +47,7 @@ const AVISOS = [
   ['doc', 'Documento solicitado e não recebido'],
   ['rec', 'ND recebida parada'],
   ['tarefa', 'Tarefas com data'],
-  ['aprov', 'Nova ND aprovada (PDF anexado)'],
+  ['aprov', 'Nova ND aprovada (com PDF na Status)'],
   ['fin', 'ND enviada ao financeiro'],
   ['diario', 'Resumo diário'],
   ['semanal', 'Resumo semanal'],
@@ -165,9 +165,16 @@ function itensSync(st) {
 const semU = o => { const { u, ...r } = o; return JSON.stringify(r); };
 let SNAP = new Map();
 function tirarFoto() { SNAP = new Map(itensSync(S).map(([k, o]) => [k, semU(o)])); }
+/* ND que passa a "aprovada" e já tem PDF anexado: marca para o aviso do financeiro */
+function checarAprov(k, o, ant, agora) {
+  const col = k.slice(0, k.indexOf(':')), pre = { nds: 'nd:', recs: 'rec:', grade: 'g:' }[col];
+  if (!pre || ant == null) return;
+  try { if (stRef(pre + o.id, o) !== 'aprov' || stRef(pre + o.id, JSON.parse(ant)) === 'aprov') return; } catch (e) { return; }
+  if (anexosDe(pre + o.id).length) o.aprovAviso = agora + 60e3;
+}
 function carimbar() {
   const agora = Date.now(), vistos = new Set();
-  for (const [k, o] of itensSync(S)) { vistos.add(k); if (SNAP.get(k) !== semU(o)) o.u = agora; if (S.del[k] && S.del[k] <= (o.u || 0)) delete S.del[k]; }
+  for (const [k, o] of itensSync(S)) { vistos.add(k); if (SNAP.get(k) !== semU(o)) { checarAprov(k, o, SNAP.get(k), agora); o.u = agora; } if (S.del[k] && S.del[k] <= (o.u || 0)) delete S.del[k]; }
   for (const k of SNAP.keys()) if (!vistos.has(k)) S.del[k] = agora;
   const limite = agora - 180 * 864e5; for (const k in S.del) if (S.del[k] < limite) delete S.del[k];
   tirarFoto();
@@ -1664,14 +1671,17 @@ function filaPlana() {
     const o = obra(r.obra), txt = { analise: 'em análise', revisao: 'aguardando a revisão da consorciada', aprovada: 'aprovada e ainda não enviada ao financeiro' }[r.st];
     add('rec', `rc-${r.id}-${r.st}-${p.desde}`, p.lim, c.alertaHora, { title: `${obraNome(o)} · ND recebida${r.num ? ' ' + r.num : ''}`, body: `Está ${txt} há ${plural(c.recDias, 'dia útil', 'dias úteis')}.`, tag: 'rec-' + r.id, url: `./?rec=${r.id}` });
   }
-  for (const a of S.anexos) {
-    if (!a.aviso || a.aviso < agora - 60e3) continue;
-    const al = alvoDoRef(a.ref), o = al && obra(al.oid); if (!o) continue;
+  const apv = new Map();
+  for (const a of S.anexos) if (a.aviso && a.aviso >= agora - 60e3) { const p = apv.get(a.ref); if (!p || a.aviso > p.at) apv.set(a.ref, { at: a.aviso, troca: !!a.troca }); }
+  for (const [pre, l] of [['nd:', S.nds], ['rec:', S.recs], ['g:', S.grade]]) for (const x of l)
+    if (x.aprovAviso && x.aprovAviso >= agora - 60e3) { const p = apv.get(pre + x.id); if (!p || x.aprovAviso > p.at) apv.set(pre + x.id, { at: x.aprovAviso, troca: false }); }
+  for (const [ref, { at, troca }] of apv) {
+    const al = alvoDoRef(ref), o = al && obra(al.oid); if (!o || stRef(ref, al.x) !== 'aprov' || !anexosDe(ref).length) continue;
     const x = al.x, num = x.num || '';
-    out.push({ tipo: 'aprov', k: `ap-${a.id}`, at: a.aviso, msg: {
-      title: `${a.troca ? 'ND aprovada corrigida' : 'Nova ND aprovada'} · ${obraNome(o)}`,
-      body: `Empresa: ${empNome(o, al.emp)} · ${num ? 'ND ' + num + ' · ' : ''}competência ${mesCurto(al.comp)}${x.valor != null ? ' · ' + brl(x.valor) : ''}. PDF anexado na Status.`,
-      tag: 'aprov-' + a.id, url: a.ref.startsWith('nd:') ? `./?nd=${a.ref.slice(3)}` : a.ref.startsWith('rec:') ? `./?rec=${a.ref.slice(4)}` : './' } });
+    out.push({ tipo: 'aprov', k: `ap-${ref}-${at}`, at, msg: {
+      title: `${troca ? 'ND aprovada corrigida' : 'Nova ND aprovada'} · ${obraNome(o)}`,
+      body: `Empresa: ${empNome(o, al.emp)} · ${num ? 'ND ' + num + ' · ' : ''}competência ${mesCurto(al.comp)}${x.valor != null ? ' · ' + brl(x.valor) : ''}. PDF na Status.`,
+      tag: 'aprov-' + ref, url: ref.startsWith('nd:') ? `./?nd=${ref.slice(3)}` : ref.startsWith('rec:') ? `./?rec=${ref.slice(4)}` : './' } });
   }
   for (const { t, n, it } of tarefasAbertas()) if (t.data)
     add('tarefa', `t-${t.id}-${t.data}-${t.hora || ''}`, t.data, t.hora || c.alertaHora, { title: t.txt.length > 70 ? t.txt.slice(0, 68) + '…' : t.txt, body: `Tarefa${t.hora ? ' às ' + t.hora : ' para hoje'} · ${ndTitulo(n)}${it ? ' · ' + it.nome : ''}`, tag: 'tar-' + t.id, url: `./?nd=${n.id}` });
@@ -2171,7 +2181,8 @@ async function subirArquivo(file, ref) {
       partes.push(p);
       ENVIANDO.pct = Math.round((i + 1) / total * 100); REDRAW && REDRAW();
     }
-    const a = { id: uid(), ref, nome: file.name, tam: buf.length, em: nowStr(), por: EU.uid, k: b64(kRaw), partes, aviso: Date.now() + 60e3, ...(anteriores.length ? { troca: 1 } : {}) };
+    const a = { id: uid(), ref, nome: file.name, tam: buf.length, em: nowStr(), por: EU.uid, k: b64(kRaw), partes, ...(anteriores.length ? { troca: 1 } : {}) };
+    { const al = alvoDoRef(ref); if (al && stRef(ref, al.x) === 'aprov') a.aviso = Date.now() + 60e3; }
     S.anexos.push(a);
     const [tipo, rid] = ref.split(':');
     reg(`anexou o arquivo ${file.name}`, tipo === 'nd' ? rid : undefined);
@@ -2212,6 +2223,7 @@ function alvoDoRef(ref) {
   if (!x) return null;
   return { x, oid: x.obra, emp: tipo === 'nd' ? 'v' : x.emp, comp: x.comp };
 }
+const stRef = (ref, x) => ref.startsWith('nd:') ? stND(x) : ref.startsWith('rec:') ? stRec(x) : x.st;
 let SUG = null;
 async function sugerirValor(a, buf, anteriores) {
   let L; try { L = await lerPdfND(buf, a.nome); } catch (e) { console.warn('leitura do PDF', e); if (anteriores.length) L = { valor: null }; else return; }
