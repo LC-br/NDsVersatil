@@ -2,7 +2,7 @@
 /* =========================================================
    NDs · Versátil — versão 2 (multiusuário)
    ========================================================= */
-const VERSAO = '2.3.1';
+const VERSAO = '2.3.2';
 const KEY = 'nds2.dados', KEY_SYNC = 'nds2.sync', KEY_EU = 'nds2.eu', KEY_DIR = 'nds2.dirOk', KEY_PIN = 'nds2.admPub';
 const SALT = 'versatil-nds-v2', SALT_V1 = 'versatil-nds-v1';
 const SYNC_URL = 'https://caderno-sync.lc-br.workers.dev';
@@ -47,7 +47,7 @@ const AVISOS = [
   ['doc', 'Documento solicitado e não recebido'],
   ['rec', 'ND recebida parada'],
   ['tarefa', 'Tarefas com data'],
-  ['aprov', 'Nova ND aprovada'],
+  ['aprov', 'Nova ND aprovada (PDF anexado)'],
   ['fin', 'ND enviada ao financeiro'],
   ['diario', 'Resumo diário'],
   ['semanal', 'Resumo semanal'],
@@ -165,22 +165,9 @@ function itensSync(st) {
 const semU = o => { const { u, ...r } = o; return JSON.stringify(r); };
 let SNAP = new Map();
 function tirarFoto() { SNAP = new Map(itensSync(S).map(([k, o]) => [k, semU(o)])); }
-/* marca a hora em que uma ND passou a aprovada, para o aviso "Nova ND aprovada" */
-function checarAprov(k, o, ant, agora) {
-  const col = k.slice(0, k.indexOf(':'));
-  if (!['nds', 'recs', 'grade'].includes(col) || !o.comp) return;
-  const st = x => col === 'nds' ? stND(x) : col === 'recs' ? stRec(x) : x.st, ap = s => s === 'aprov' || s === 'paga';
-  try {
-    if (!ap(st(o))) return;
-    if (ant == null) { if (col === 'grade') return; }
-    else if (ap(st(JSON.parse(ant)))) return;
-  } catch (e) { return; }
-  if (o.comp < addM(compPadrao(), -3)) return;
-  o.aprovAviso = agora;
-}
 function carimbar() {
   const agora = Date.now(), vistos = new Set();
-  for (const [k, o] of itensSync(S)) { vistos.add(k); if (SNAP.get(k) !== semU(o)) { checarAprov(k, o, SNAP.get(k), agora); o.u = agora; } if (S.del[k] && S.del[k] <= (o.u || 0)) delete S.del[k]; }
+  for (const [k, o] of itensSync(S)) { vistos.add(k); if (SNAP.get(k) !== semU(o)) o.u = agora; if (S.del[k] && S.del[k] <= (o.u || 0)) delete S.del[k]; }
   for (const k of SNAP.keys()) if (!vistos.has(k)) S.del[k] = agora;
   const limite = agora - 180 * 864e5; for (const k in S.del) if (S.del[k] < limite) delete S.del[k];
   tirarFoto();
@@ -1677,14 +1664,14 @@ function filaPlana() {
     const o = obra(r.obra), txt = { analise: 'em análise', revisao: 'aguardando a revisão da consorciada', aprovada: 'aprovada e ainda não enviada ao financeiro' }[r.st];
     add('rec', `rc-${r.id}-${r.st}-${p.desde}`, p.lim, c.alertaHora, { title: `${obraNome(o)} · ND recebida${r.num ? ' ' + r.num : ''}`, body: `Está ${txt} há ${plural(c.recDias, 'dia útil', 'dias úteis')}.`, tag: 'rec-' + r.id, url: `./?rec=${r.id}` });
   }
-  for (const [col, l] of [['nds', S.nds], ['recs', S.recs], ['grade', S.grade]]) for (const x of l) {
-    if (!x.aprovAviso || x.aprovAviso < agora - 60e3) continue;
-    const o = obra(x.obra); if (!o) continue;
-    const emp = col === 'nds' ? 'v' : col === 'recs' ? empRec(x) : x.emp, num = col === 'nds' ? x.num : x.num || '';
-    out.push({ tipo: 'aprov', k: `ap-${x.id}-${x.aprovAviso}`, at: x.aprovAviso, msg: {
-      title: `Nova ND aprovada · ${obraNome(o)}`,
-      body: `Empresa: ${empNome(o, emp)} · ${num ? 'ND ' + num + ' · ' : ''}competência ${mesCurto(x.comp)}${x.valor != null ? ' · ' + brl(x.valor) : ''}`,
-      tag: 'aprov-' + x.id, url: col === 'nds' ? `./?nd=${x.id}` : col === 'recs' ? `./?rec=${x.id}` : './' } });
+  for (const a of S.anexos) {
+    if (!a.aviso || a.aviso < agora - 60e3) continue;
+    const al = alvoDoRef(a.ref), o = al && obra(al.oid); if (!o) continue;
+    const x = al.x, num = x.num || '';
+    out.push({ tipo: 'aprov', k: `ap-${a.id}`, at: a.aviso, msg: {
+      title: `${a.troca ? 'ND aprovada corrigida' : 'Nova ND aprovada'} · ${obraNome(o)}`,
+      body: `Empresa: ${empNome(o, al.emp)} · ${num ? 'ND ' + num + ' · ' : ''}competência ${mesCurto(al.comp)}${x.valor != null ? ' · ' + brl(x.valor) : ''}. PDF anexado na Status.`,
+      tag: 'aprov-' + a.id, url: a.ref.startsWith('nd:') ? `./?nd=${a.ref.slice(3)}` : a.ref.startsWith('rec:') ? `./?rec=${a.ref.slice(4)}` : './' } });
   }
   for (const { t, n, it } of tarefasAbertas()) if (t.data)
     add('tarefa', `t-${t.id}-${t.data}-${t.hora || ''}`, t.data, t.hora || c.alertaHora, { title: t.txt.length > 70 ? t.txt.slice(0, 68) + '…' : t.txt, body: `Tarefa${t.hora ? ' às ' + t.hora : ' para hoje'} · ${ndTitulo(n)}${it ? ' · ' + it.nome : ''}`, tag: 'tar-' + t.id, url: `./?nd=${n.id}` });
@@ -2184,7 +2171,7 @@ async function subirArquivo(file, ref) {
       partes.push(p);
       ENVIANDO.pct = Math.round((i + 1) / total * 100); REDRAW && REDRAW();
     }
-    const a = { id: uid(), ref, nome: file.name, tam: buf.length, em: nowStr(), por: EU.uid, k: b64(kRaw), partes };
+    const a = { id: uid(), ref, nome: file.name, tam: buf.length, em: nowStr(), por: EU.uid, k: b64(kRaw), partes, aviso: Date.now() + 60e3, ...(anteriores.length ? { troca: 1 } : {}) };
     S.anexos.push(a);
     const [tipo, rid] = ref.split(':');
     reg(`anexou o arquivo ${file.name}`, tipo === 'nd' ? rid : undefined);
