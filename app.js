@@ -2,7 +2,7 @@
 /* =========================================================
    NDs · Versátil — versão 2 (multiusuário)
    ========================================================= */
-const VERSAO = '2.4';
+const VERSAO = '2.5';
 const KEY = 'nds2.dados', KEY_SYNC = 'nds2.sync', KEY_EU = 'nds2.eu', KEY_DIR = 'nds2.dirOk', KEY_PIN = 'nds2.admPub';
 const SALT = 'versatil-nds-v2', SALT_V1 = 'versatil-nds-v1';
 const SYNC_URL = 'https://caderno-sync.lc-br.workers.dev';
@@ -95,6 +95,18 @@ function relativo(ts) {
   if (d === addD(h, -1)) return `ontem, ${ts.slice(11, 16)}`;
   return dmy(d);
 }
+const igual = (a, b) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
+/* Grava só os campos que a pessoa mudou no formulário (comparando com o que ela viu ao abrir).
+   O resto fica como está no registro, que pode ter sido atualizado por outra pessoa nesse meio-tempo. */
+function aplicarMud(alvo, base, novo, campos) {
+  const mud = [];
+  for (const k of campos) {
+    if (igual(novo[k], base[k])) continue;
+    if (novo[k] == null) delete alvo[k]; else alvo[k] = novo[k];
+    mud.push(k);
+  }
+  return mud;
+}
 const ico = (n, cls = '') => `<svg class="ic ${cls}"><use href="#i-${n}"/></svg>`;
 const iniciais = nome => String(nome || '?').trim().split(/\s+/).filter(Boolean).map((p, i, a) => (i === 0 || i === a.length - 1) ? p[0] : '').join('').slice(0, 2).toUpperCase() || '?';
 
@@ -154,15 +166,101 @@ function persistir() {
   try { localStorage.setItem(KEY, JSON.stringify(S)); }
   catch (e) { toast('Não consegui salvar neste aparelho'); }
 }
-function save() { carimbar(); podarLog(); persistir(); agendarSync(); agendarFila(1500); }
+let SAVES = 0;
+function save() {
+  carimbar(); podarLog(); persistir(); SAVES++;
+  if (SY && !SY.pend) { SY.pend = true; saveSync(); }
+  agendarSync(); agendarFila(1500);
+}
 
-/* ---------- carimbos de alteração (a sincronização usa para saber o que é mais novo) ---------- */
+/* ---------- carimbos de alteração (a sincronização usa para saber o que é mais novo) ----------
+   Desde a 2.5, obras, NDs, recebidas, Status, anexos, etapas e ajustes guardam a hora de cada campo (uf),
+   e listas com id (histórico, envios, itens, anotações) são comparadas item a item. Assim, duas pessoas
+   mexendo em partes diferentes do mesmo registro não apagam o trabalho uma da outra. */
+const COLS_CAMPO = new Set(['obras', 'nds', 'recs', 'etapas', 'prefs', 'grade', 'anexos']);
+const SEP = '\u001f';
+const ehListaId = v => Array.isArray(v) && v.every(x => x && typeof x === 'object' && !Array.isArray(x) && typeof x.id === 'string' && x.id && !x.id.includes(SEP))
+  && new Set(v.map(x => x.id)).size === v.length;
+function achatar(o, pre = '', out = new Map()) {
+  for (const k of Object.keys(o)) {
+    if (!pre && (k === 'u' || k === 'uf' || k === 'u0')) continue;
+    const v = o[k], p = pre + k;
+    if (v === undefined) continue;
+    if (ehListaId(v)) { out.set(p + SEP + '@', JSON.stringify(v.map(x => x.id))); for (const x of v) achatar(x, p + SEP + '#' + x.id + SEP, out); }
+    else out.set(p, JSON.stringify(v));
+  }
+  return out;
+}
+function montar(ent) {
+  const o = {}, grupos = new Map();
+  for (const [segs, j] of ent) {
+    if (segs.length === 1) { o[segs[0]] = JSON.parse(j); continue; }
+    if (!grupos.has(segs[0])) grupos.set(segs[0], []);
+    grupos.get(segs[0]).push([segs.slice(1), j]);
+  }
+  for (const [k, l] of grupos) {
+    if (k in o) continue;
+    let ordem = []; const itens = new Map();
+    for (const [sg, j] of l) {
+      if (sg[0] === '@') { ordem = JSON.parse(j); continue; }
+      const id = sg[0].slice(1); if (!itens.has(id)) itens.set(id, []);
+      itens.get(id).push([sg.slice(1), j]);
+    }
+    const arr = [], vistos = new Set();
+    const pega = id => { if (vistos.has(id) || !itens.has(id)) return; vistos.add(id); const x = montar(itens.get(id)); if (x.id !== undefined) arr.push(x); };
+    for (const id of ordem) pega(id);
+    for (const id of [...itens.keys()].sort()) pega(id);
+    o[k] = arr;
+  }
+  return o;
+}
+/* hora de cada campo; registro mexido por uma versão antiga do app vale inteiro pela hora dele */
+function relogio(x) {
+  const uf = x.uf || {}, base = x.u0 ?? x.u ?? 0;
+  let mx = base; for (const k in uf) if (uf[k] > mx) mx = uf[k];
+  const legado = (x.u || 0) > mx;
+  return { base: legado ? x.u : base, t: k => legado ? x.u : (uf[k] ?? base) };
+}
+function mesclarReg(a, b) {
+  if (JSON.stringify(a) === JSON.stringify(b)) return a;
+  const fa = achatar(a), fb = achatar(b), ra = relogio(a), rb = relogio(b);
+  const chaves = new Set([...fa.keys(), ...fb.keys(), ...Object.keys(a.uf || {}), ...Object.keys(b.uf || {})]);
+  const u0 = Math.min(ra.base, rb.base), vals = [], uf = {};
+  let u = Math.max(u0, a.u || 0, b.u || 0), soA = true, soB = true;
+  for (const k of [...chaves].sort()) {
+    const ta = ra.t(k), tb = rb.t(k), va = fa.get(k), vb = fb.get(k);
+    const ganhaB = tb !== ta ? tb > ta : va === vb ? false : String(vb ?? '') > String(va ?? '');
+    const v = ganhaB ? vb : va, t = ganhaB ? tb : ta;
+    if (va !== vb || ta !== tb) { if (ganhaB) soA = false; else soB = false; }
+    if (v !== undefined) vals.push([k.split(SEP), v]);
+    if (t !== u0) uf[k] = t;
+    if (t > u) u = t;
+  }
+  // um lado já tem tudo o que vale: fica ele, sem reescrever (evita vaivém com aparelhos ainda na versão antiga)
+  if (soB && (b.u || 0) >= (a.u || 0)) return b;
+  if (soA && (a.u || 0) >= (b.u || 0)) return a;
+  const o = montar(vals);
+  o.u = u; o.u0 = u0; if (Object.keys(uf).length) o.uf = uf;
+  return o;
+}
+/* marca a hora só dos campos que mudaram neste aparelho */
+function marcarCampos(o, antJ, agora) {
+  if (antJ == null) { o.u0 = agora; delete o.uf; return; }
+  let ant; try { ant = JSON.parse(antJ); } catch (e) { return; }
+  const r = relogio(o), uf = {};
+  for (const k in o.uf || {}) if (o.uf[k] > r.base) uf[k] = o.uf[k];
+  const fa = achatar(ant), fn = achatar(o), velho = agora - 180 * 864e5;
+  for (const k of new Set([...fa.keys(), ...fn.keys()])) if (fa.get(k) !== fn.get(k)) uf[k] = agora;
+  for (const k in uf) if (!fn.has(k) && uf[k] < velho) delete uf[k];
+  o.u0 = r.base;
+  if (Object.keys(uf).length) o.uf = uf; else delete o.uf;
+}
 function itensSync(st) {
   const out = [];
   for (const c of COLS) for (const it of st[c] || []) out.push([c + ':' + it.id, it]);
   return out;
 }
-const semU = o => { const { u, ...r } = o; return JSON.stringify(r); };
+const semU = o => { const { u, uf, u0, ...r } = o; return JSON.stringify(r); };
 let SNAP = new Map();
 function tirarFoto() { SNAP = new Map(itensSync(S).map(([k, o]) => [k, semU(o)])); }
 /* ND que passa a "aprovada" e já tem PDF anexado: marca para o aviso do financeiro */
@@ -170,11 +268,20 @@ function checarAprov(k, o, ant, agora) {
   const col = k.slice(0, k.indexOf(':')), pre = { nds: 'nd:', recs: 'rec:', grade: 'g:' }[col];
   if (!pre || ant == null) return;
   try { if (stRef(pre + o.id, o) !== 'aprov' || stRef(pre + o.id, JSON.parse(ant)) === 'aprov') return; } catch (e) { return; }
-  if (anexosDe(pre + o.id).length) o.aprovAviso = agora + 60e3;
+  if (anexosDe(pre + o.id).length) { o.aprovAviso = agora + 60e3; delete o.aprovOk; }
 }
 function carimbar() {
   const agora = Date.now(), vistos = new Set();
-  for (const [k, o] of itensSync(S)) { vistos.add(k); if (SNAP.get(k) !== semU(o)) { checarAprov(k, o, SNAP.get(k), agora); o.u = agora; } if (S.del[k] && S.del[k] <= (o.u || 0)) delete S.del[k]; }
+  for (const [k, o] of itensSync(S)) {
+    vistos.add(k);
+    const ant = SNAP.get(k);
+    if (ant !== semU(o)) {
+      checarAprov(k, o, ant, agora);
+      if (COLS_CAMPO.has(k.slice(0, k.indexOf(':')))) marcarCampos(o, ant, agora);
+      o.u = agora;
+    }
+    if (S.del[k] && S.del[k] <= (o.u || 0)) delete S.del[k];
+  }
   for (const k of SNAP.keys()) if (!vistos.has(k)) S.del[k] = agora;
   const limite = agora - 180 * 864e5; for (const k in S.del) if (S.del[k] < limite) delete S.del[k];
   tirarFoto();
@@ -249,10 +356,13 @@ const obra = id => S.obras.find(o => o.id === id);
 const obrasOrd = () => [...S.obras].sort((a, b) => String(a.num).localeCompare(String(b.num), 'pt-BR', { numeric: true }));
 const obraNome = o => o ? `Obra ${o.num}` : 'Obra removida';
 const nd = id => S.nds.find(n => n.id === id);
+/* id previsível para ND e ND recebida: se duas pessoas criarem a mesma ao mesmo tempo, viram um registro só ao sincronizar */
+function idFixo(tipo, ...p) { const id = tipo + '-' + p.join('-'), col = tipo === 'nd' ? S.nds : S.recs; return col.some(x => x.id === id) ? uid() : id; }
 const ndsObra = oid => S.nds.filter(n => n.obra === oid).sort((a, b) => b.comp.localeCompare(a.comp) || (b.num - a.num));
 const ndDe = (oid, comp) => S.nds.find(n => n.obra === oid && n.comp === comp);
 const compPadrao = () => addM(ymNow(), -1);
-const prazoData = comp => dateIn(addM(comp, 1), cfg().prazoDia);
+/* prazo do mês seguinte; se cair em fim de semana ou feriado, vale o dia útil anterior */
+function prazoData(comp) { let d = dateIn(addM(comp, 1), cfg().prazoDia), g = 0; while (!util(d) && g++ < 15) d = addD(d, -1); return d; }
 const ndTitulo = n => `${obraNome(obra(n.obra))} · ND ${n.num}`;
 const respND = n => n.resp || (usuarios().find(u => u.admin) || {}).id;
 function foiEnviada(n) {
@@ -333,6 +443,12 @@ function alertas(asOf = todayStr()) {
     out.push({ sev: t.data < asOf ? 'red' : 'am', o: 4, txt: t.txt, sub: `${t.data < asOf ? 'Atrasada desde ' + dm(t.data) : 'Para hoje' + (t.hora ? ' às ' + t.hora : '')} · ${ndTitulo(n)}${it ? ' · ' + it.nome : ''}`, act: 'abrirND', id: n.id });
   }
   out.push(...alertasRec(asOf));
+  const umaSo = new Set();
+  for (const n of [...S.nds].sort((a, b) => (a.criada || '').localeCompare(b.criada || ''))) {
+    const k = n.obra + '|' + n.comp;
+    if (umaSo.has(k)) out.push({ sev: 'red', o: 0, txt: `${obraNome(obra(n.obra))}: ND de ${mesCurto(n.comp)} em dobro`, sub: `Foi criada duas vezes (ND ${n.num}). Confira e exclua a que sobrou.`, act: 'abrirND', id: n.id });
+    else umaSo.add(k);
+  }
   if (souAdm()) for (const u of pendentes()) out.push({ sev: 'info', o: -1, txt: `${u.nome} pediu acesso`, sub: `Aprove em Usuários e cargos`, act: 'tab', id: 'usuarios' });
   const pr = { red: 0, am: 1, info: 2 };
   return out.sort((a, b) => (a.o === -1 ? -1 : b.o === -1 ? 1 : 0) || pr[a.sev] - pr[b.sev] || a.o - b.o);
@@ -462,11 +578,11 @@ function canon(st) {
 function mesclar(loc, rem) {
   const del = { ...(rem.del || {}) };
   for (const [k, t] of Object.entries(loc.del || {})) del[k] = Math.max(del[k] || 0, t);
-  const escolhe = (a, b) => !a ? b : !b ? a : ((b.u || 0) > (a.u || 0) ? b : a);
+  const escolhe = (c, a, b) => !a ? b : !b ? a : COLS_CAMPO.has(c) ? mesclarReg(a, b) : ((b.u || 0) > (a.u || 0) ? b : a);
   const junta2 = (pre, A, B) => {
-    const m = new Map();
+    const m = new Map(), c = pre.slice(0, -1);
     for (const x of A || []) m.set(x.id, x);
-    for (const x of B || []) m.set(x.id, escolhe(m.get(x.id), x));
+    for (const x of B || []) m.set(x.id, escolhe(c, m.get(x.id), x));
     return [...m.values()].filter(x => !(del[pre + x.id] !== undefined && del[pre + x.id] >= (x.u || 0)));
   };
   const out = { ...loc };
@@ -486,7 +602,8 @@ async function sincronizar(manual) {
   if (!SY) return;
   if (syncando) { syncDeNovo = true; return; }
   syncando = true; clearTimeout(syncTimer); desenharSync('…');
-  let mudouAqui = false;
+  let mudouAqui = false, ok = false;
+  const n0 = SAVES;
   try {
     for (let t = 0; t < 5; t++) {
       const g = await api('GET');
@@ -499,12 +616,14 @@ async function sincronizar(manual) {
         m.ultimoBackup = S.ultimoBackup;
         S = m; normalizar(); await validarDir();
         if (canon(S) !== antes) { mudouAqui = true; persistir(); tirarFoto(); }
-        if (canon(S) === canon(remoto)) { SY.ver = base; break; }
+        if (canon(S) === canon(remoto)) { SY.ver = base; ok = true; break; }
       }
       const p = await api('PUT', { baseVer: base, blob: await cifrar(dadosSync(S)) });
-      if (p.status === 200) { SY.ver = p.j.ver; break; }
+      if (p.status === 200) { SY.ver = p.j.ver; ok = true; break; }
       if (p.status !== 409) throw new Error('PUT ' + p.status);
     }
+    if (!ok) throw new Error('conflito');
+    if (SAVES === n0) SY.pend = false;
     SY.ult = nowStr(); SY.erro = null;
     agendarFila(1500);
     if (manual) toast('Sincronizado');
@@ -513,20 +632,27 @@ async function sincronizar(manual) {
     if (manual) toast('Não consegui sincronizar agora');
   } finally {
     syncando = false; saveSync(); desenharSync();
-    if (mudouAqui && !$('.sheet.show')) render();
+    if (mudouAqui && !$('.sheet.show')) renderSuave();
     if (syncDeNovo) { syncDeNovo = false; agendarSync(400); }
   }
 }
 function desenharSync(estado) {
   const b = $('#syncBox'); if (!b || !SY) return;
   const cl = estado === '…' ? 'am' : SY.erro ? 'bad' : '';
-  const txt = estado === '…' ? 'Sincronizando' : SY.erro ? SY.erro : SY.ult ? 'Sincronizado' : 'Aguardando';
+  const txt = estado === '…' ? 'Sincronizando' : SY.erro ? (SY.pend ? `${SY.erro} · alterações não enviadas` : SY.erro) : SY.ult ? 'Sincronizado' : 'Aguardando';
   b.innerHTML = `<i class="dot ${cl}"></i><span>${txt}</span>`;
-  b.title = SY.ult ? `Última sincronização: ${dmh(SY.ult)}` : '';
+  b.title = (SY.pend && SY.erro ? 'Há alterações feitas neste aparelho que ainda não foram para a nuvem. Elas vão quando a conexão voltar. ' : '') + (SY.ult ? `Última sincronização: ${dmh(SY.ult)}` : '');
 }
+/* guarda as alterações ainda não enviadas, para não perder trabalho quando a senha da equipe muda */
+const KEY_PEND = 'nds2.pendente';
+function guardarPendente() { try { if (SY && SY.pend) localStorage.setItem(KEY_PEND, JSON.stringify(S)); } catch (e) {} }
+function lerPendente() { try { return JSON.parse(localStorage.getItem(KEY_PEND)); } catch (e) { return null; } }
+const pubAdm = st => ((st && st.sis || []).find(x => x.id === 'adm') || {}).pub;
 function senhaTrocada() {
+  guardarPendente();
+  const guardou = !!lerPendente();
   sairLocal();
-  AUTH = { tela: 'login', msg: 'A senha da equipe foi trocada pelo administrador. Entre com a senha nova.' };
+  AUTH = { tela: 'login', msg: 'A senha da equipe foi trocada pelo administrador. Entre com a senha nova.' + (guardou ? ' O que você fez neste aparelho e ainda não tinha sido enviado foi guardado e entra quando você entrar.' : '') };
   render();
 }
 
@@ -552,10 +678,14 @@ async function entrar(login, senha) {
   if (u.removido) { if (!mesmo) S = vazio(); normalizar(); throw new Error('Seu acesso foi removido. Fale com o administrador.'); }
   SY = { ...cand, ver: g.j.ver }; saveSync();
   EU = { uid: u.id }; saveEu();
+  // alterações que ficaram guardadas quando a senha da equipe mudou: entram agora
+  const pend = lerPendente(), usouPend = !!(pend && pubAdm(pend) && pubAdm(pend) === pubAdm(S));
+  if (usouPend) { SNAP = new Map(); S = mesclar(S, pend); normalizar(); await validarDir(); }
   tirarFoto();
   if (!u.aprovado && !pedido(u.id)) S.pedidos.push({ id: u.id, em: nowStr(), aparelho: nomeAparelho() });
   marcarAcesso(true);
-  save(); await sincronizar();
+  save(); if (usouPend) SY.pend = true; await sincronizar();
+  if (usouPend && !SY.pend) localStorage.removeItem(KEY_PEND);
   if (u.admin) await recuperarAdm();
 }
 async function configurar({ nome, login, senha, senhaAdm }) {
@@ -630,21 +760,23 @@ async function lerV1(senha) {
   if (g.status !== 200) throw new Error('O servidor não respondeu.');
   return decifrar(g.j.blob, v1);
 }
+/* Traz dados de um backup (ou da v1). O backup da v2 também traz o histórico da Status, os PDFs anexados e o registro de atividade. */
 function importarDados(d, substituir) {
   const resp = (usuarios().find(u => u.admin) || {}).id;
-  const limpa = arr => (arr || []).map(x => { const { u, ...r } = x; return r; });
+  const limpa = arr => (arr || []).filter(x => x && x.id != null).map(x => { const { u, uf, u0, ...r } = x; return r; });
   const obras = limpa(d.obras), nds = limpa(d.nds).map(n => ({ resp, ...n })), recs = limpa(d.recs);
-  if (substituir) { S.obras = obras; S.nds = nds; S.recs = recs; if (d.etapas && d.etapas.length) S.etapas = limpa(d.etapas); }
-  else {
-    const add = (col, arr) => { for (const x of arr) if (!S[col].some(y => y.id === x.id)) S[col].push(x); };
-    add('obras', obras); add('nds', nds); add('recs', recs);
-  }
+  const grade = limpa(d.grade), anexos = limpa(d.anexos), log = limpa(d.log);
+  const cols = { obras, nds, recs, ...(Array.isArray(d.grade) ? { grade } : {}), ...(Array.isArray(d.anexos) ? { anexos } : {}) };
+  const add = (col, arr) => { for (const x of arr) if (!S[col].some(y => y.id === x.id)) S[col].push(x); };
+  if (substituir) { for (const c in cols) S[c] = cols[c]; if (d.etapas && d.etapas.length) S.etapas = limpa(d.etapas); }
+  else for (const c in cols) add(c, cols[c]);
+  add('log', log);
   const c1 = (d.prefs || []).find(p => p.id === 'cfg');
   if (c1) { const c = cfgRef(); for (const k of ['prazoDia', 'avisoDias', 'respDias', 'docDias', 'recDias', 'diarioHora', 'semDia', 'semHora', 'alertaHora', 'carnaval', 'extras']) if (c1[k] !== undefined) c[k] = structuredClone(c1[k]); }
   normalizar();
-  reg(`Importou dados da v1 (${plural(obras.length, 'obra')}, ${plural(nds.length, 'ND')})`);
+  reg(`Importou dados (${plural(obras.length, 'obra')}, ${plural(nds.length, 'ND')}, ${plural(grade.length, 'mês do histórico', 'meses do histórico')}, ${plural(anexos.length, 'PDF')})`);
   save();
-  return { obras: obras.length, nds: nds.length, recs: recs.length };
+  return { obras: obras.length, nds: nds.length, recs: recs.length, grade: grade.length, anexos: anexos.length };
 }
 
 /* =========================================================
@@ -682,6 +814,26 @@ function render() {
   $('#crumb').innerHTML = crumb;
   $('#view').innerHTML = `<div class="page">${html}</div>`;
   desenharSync();
+}
+/* redesenha depois de uma sincronização sem apagar o que a pessoa está digitando */
+function renderSuave() {
+  const ae = document.activeElement, guard = [];
+  for (const e of document.querySelectorAll('#view input, #view textarea')) {
+    if (!e.id || e.type === 'file') continue;
+    const mexeu = e.type === 'checkbox' || e.type === 'radio' ? e.checked !== e.defaultChecked : e.value !== e.defaultValue;
+    if (mexeu || e === ae) guard.push({ id: e.id, mexeu, v: e.value, c: e.checked, f: e === ae, s: e.selectionStart, t: e.selectionEnd });
+  }
+  const y = scrollY;
+  render();
+  for (const g of guard) {
+    const e = document.getElementById(g.id); if (!e) continue;
+    if (g.mexeu) {
+      if (e.type === 'checkbox' || e.type === 'radio') e.checked = g.c; else e.value = g.v;
+      if (e.dataset.tg) { const d = document.getElementById('nData-' + e.dataset.tg); if (d) d.hidden = !e.checked; }
+    }
+    if (g.f) { e.focus({ preventScroll: true }); try { if (g.s != null) e.setSelectionRange(g.s, g.t); } catch (x) {} }
+  }
+  if (Math.abs(scrollY - y) > 2) scrollTo(0, y);
 }
 function desenharNav() {
   const ativo = ui.view && ui.view.t === 'busca' ? '' : ui.view && ui.view.t === 'nd' ? 'nds' : ui.view && ui.view.t === 'obra' ? 'obras' : ui.tab;
@@ -1225,7 +1377,9 @@ function vAjustes() {
 /* =========================================================
    FOLHAS (formulários)
    ========================================================= */
+let FECHANDO = null;
 function openSheet(html, onMount) {
+  clearTimeout(FECHANDO);
   const aberta = $('.sheet.show');
   if (aberta) { const y = aberta.scrollTop; aberta.innerHTML = html; aberta.scrollTop = y; onMount && onMount(aberta); return; }
   $('#layer').innerHTML = `<div class="backdrop" data-act="fechar"></div><div class="sheet" role="dialog" aria-modal="true">${html}</div>`;
@@ -1236,7 +1390,7 @@ function closeSheet() {
   const b = $('.backdrop'), s = $('.sheet'); if (!s) return;
   b.classList.remove('show'); s.classList.remove('show');
   REDRAW = null;
-  setTimeout(() => { if (!$('.sheet.show')) $('#layer').innerHTML = ''; }, 230);
+  clearTimeout(FECHANDO); FECHANDO = setTimeout(() => { if (!$('.sheet.show')) $('#layer').innerHTML = ''; }, 230);
 }
 const val = id => ($('#' + id) || {}).value ?? '';
 const cab = t => `<h3><span>${t}</span><button class="x" data-act="fechar" aria-label="Fechar">${ico('x')}</button></h3>`;
@@ -1259,10 +1413,11 @@ function menuMais() {
 }
 
 /* ---------- obra ---------- */
-let O = null;
+let O = null, O0 = null;
 function formObra(id) {
   const o = id ? obra(id) : null;
   O = o ? structuredClone(o) : { id: uid(), num: '', consorcio: '', consorciada: '', empresas: [], pct: '', contato: {}, cats: [], prox: '', novo: true };
+  O0 = o ? structuredClone(o) : null;
   drawObra();
 }
 function lerObra() {
@@ -1300,7 +1455,10 @@ function addCatsObra() { val('oCat').split(',').map(x => x.trim()).filter(Boolea
 let N = null;
 function formND(oid, comp, ndId) {
   const n = ndId ? nd(ndId) : null;
-  if (n) N = { id: n.id, obra: n.obra, comp: n.comp, num: n.num, resp: respND(n), valor: n.valor, paga: n.paga, edit: true };
+  if (n) {
+    N = { id: n.id, obra: n.obra, comp: n.comp, num: n.num, resp: respND(n), valor: n.valor, paga: n.paga, edit: true };
+    N.base = { comp: n.comp, num: String(n.num ?? ''), resp: respND(n), valor: n.valor ?? null, paga: n.paga ?? null };
+  }
   else {
     const o = obra(oid) || obrasOrd().find(x => !ndDe(x.id, comp || compPadrao())) || obrasOrd()[0];
     if (!o) { toast('Cadastre uma obra primeiro'); return; }
@@ -1310,7 +1468,7 @@ function formND(oid, comp, ndId) {
 }
 function lerND() {
   if (!$('#dComp')) return; N.comp = val('dComp') || N.comp; N.num = val('dNum').trim(); N.resp = val('dResp') || N.resp; if ($('#dObra')) N.obra = val('dObra');
-  N.valorTxt = val('dValor'); const pe = val('dPaga'); N.paga = $('#dPagaOk').checked || pe ? (pe || true) : null;
+  N.valorTxt = val('dValor'); const pe = val('dPaga'); N.paga = $('#dPagaOk').checked ? (pe || true) : null;
 }
 function drawND() {
   const o = obra(N.obra);
@@ -1340,7 +1498,7 @@ function aplicarEtapa(n, eid, em, pedido) {
     else n.rodadas.push({ id: uid(), env: null, resp: em, res: 'correcao', pedido: pedido || '' });
   }
   if (pNovo === 'resposta') n.rodadas.push({ id: uid(), env: em });
-  if (pNovo === 'fim') n.finAviso = Date.now();
+  if (pNovo === 'fim') { n.finAviso = Date.now() + 60e3; delete n.finOk; }
   n.hist.push({ id: uid(), etapa: eid, em, por: EU.uid, ...(pedido ? { obs: pedido } : {}) });
   n.etapa = eid;
   reg(`moveu para "${etNome(eid)}"${pedido ? ': ' + pedido : ''}`, n.id);
@@ -1429,8 +1587,10 @@ function alvoNotas(ctx) {
   const it = n.itens.find(x => x.id === iid); if (!it) return null;
   it.notas ??= []; return { n, it, arr: it.notas };
 }
+let NT0 = null;
 function formNota(ctx, id) {
   const a = alvoNotas(ctx), x = a && a.arr.find(y => y.id === id); if (!x) return;
+  NT0 = { txt: x.txt, tarefa: !!x.tarefa, data: x.data ?? null, hora: x.hora ?? null };
   openSheet(`${cab(x.tarefa ? 'Tarefa' : 'Anotação')}
     <p class="hint" style="margin-top:-8px">${esc(ndTitulo(a.n))}${a.it ? ' · ' + esc(a.it.nome) : ''}</p>
     <div class="field"><textarea id="ntTxt">${esc(x.txt)}</textarea></div>
@@ -1463,9 +1623,10 @@ function novaNota(arr, txt, tarefa, data, hora) {
 
 /* ---------- ND recebida ---------- */
 let RC = null;
+const baseRec = r => ({ obra: r.obra, comp: r.comp, num: String(r.num ?? ''), receb: r.receb, emp: empRec(r), valor: r.valor ?? null, paga: r.paga ?? null });
 function formRec(id, pre) {
   const r = id ? S.recs.find(x => x.id === id) : null;
-  if (r) RC = { id: r.id, existe: true };
+  if (r) RC = { id: r.id, existe: true, base: baseRec(r) };
   else {
     const o = (pre && obra(pre.obra)) || obrasOrd()[0]; if (!o) { toast('Cadastre uma obra primeiro'); return; }
     RC = { id: uid(), existe: false, obra: o.id, emp: (pre && pre.emp) || (empresas(o)[0] || {}).id || '', comp: (pre && pre.comp) || compPadrao(), num: '', receb: todayStr(), hist: [] };
@@ -1476,7 +1637,7 @@ function lerRec() {
   if (!$('#rcObra')) return null;
   const pe = val('rcPaga');
   return { obra: val('rcObra'), comp: val('rcComp'), num: val('rcNum').trim(), receb: val('rcReceb'), emp: $('#rcEmp') ? val('rcEmp') : null,
-    valorTxt: val('rcValor'), paga: $('#rcPagaOk').checked || pe ? (pe || true) : null };
+    valorTxt: val('rcValor'), paga: $('#rcPagaOk').checked ? (pe || true) : null };
 }
 function drawRec() {
   const r = RC.existe ? S.recs.find(x => x.id === RC.id) : RC; if (!r) return;
@@ -1653,6 +1814,16 @@ function resumoSemana(d) {
   if (falta.length) body += ` · faltam: ${falta.map(x => x.o.num).join(', ')}`;
   return { title: `Semana: NDs de ${MESES[+comp.slice(5) - 1]}`, body, tag: 'semana', url: './' };
 }
+/* Avisos de acontecimento (enviada ao financeiro, ND aprovada, PDF anexado) ficam na fila até o servidor
+   confirmar que recebeu. Se o aparelho estava sem internet, saem assim que a conexão volta. */
+const KEY_DESDE = 'nds2.filaDesde';
+let FILA_DESDE = 0; try { FILA_DESDE = +localStorage.getItem(KEY_DESDE) || 0; if (!FILA_DESDE) { FILA_DESDE = Date.now(); localStorage.setItem(KEY_DESDE, FILA_DESDE); } } catch (e) { FILA_DESDE = Date.now(); }
+function horaEvento(at, ok, agora) {
+  if (ok) return ok >= agora - 60e3 ? ok : null;
+  if (at >= agora - 60e3) return at;
+  if (at >= FILA_DESDE && at >= agora - 3 * 864e5) return agora;
+  return null;
+}
 function filaPlana() {
   const c = cfg(), out = [], agora = Date.now(), hoje = todayStr(), fim = addD(hoje, 14);
   const add = (tipo, k, ds, hhmm, msg) => { const at = quandoTs(ds, hhmm); if (at >= agora - 60e3 && ds <= fim) out.push({ tipo, k, at, msg }); };
@@ -1671,7 +1842,8 @@ function filaPlana() {
   for (const n of S.nds) {
     const url = `./?nd=${n.id}`;
     if (concluida(n)) {
-      if (n.finAviso && n.finAviso >= agora - 60e3) out.push({ tipo: 'fin', k: `f-${n.id}-${n.finAviso}`, at: n.finAviso, msg: { title: `${ndTitulo(n)} enviada ao financeiro`, body: `Competência ${nomeMes(n.comp)}.`, tag: 'fin-' + n.id, url } });
+      const at = n.finAviso && horaEvento(n.finAviso, n.finOk, agora);
+      if (at) out.push({ tipo: 'fin', k: `f-${n.id}-${n.finAviso}`, at, ev: [['nds', n.id, 'finOk']], msg: { title: `${ndTitulo(n)} enviada ao financeiro`, body: `Competência ${nomeMes(n.comp)}.`, tag: 'fin-' + n.id, url } });
       continue;
     }
     if (papel(n.etapa) === 'resposta') {
@@ -1687,13 +1859,14 @@ function filaPlana() {
     add('rec', `rc-${r.id}-${r.st}-${p.desde}`, p.lim, c.alertaHora, { title: `${obraNome(o)} · ND recebida${r.num ? ' ' + r.num : ''}`, body: `Está ${txt} há ${plural(c.recDias, 'dia útil', 'dias úteis')}.`, tag: 'rec-' + r.id, url: `./?rec=${r.id}` });
   }
   const apv = new Map();
-  for (const a of S.anexos) if (a.aviso && a.aviso >= agora - 60e3) { const p = apv.get(a.ref); if (!p || a.aviso > p.at) apv.set(a.ref, { at: a.aviso, troca: !!a.troca }); }
-  for (const [pre, l] of [['nd:', S.nds], ['rec:', S.recs], ['g:', S.grade]]) for (const x of l)
-    if (x.aprovAviso && x.aprovAviso >= agora - 60e3) { const p = apv.get(pre + x.id); if (!p || x.aprovAviso > p.at) apv.set(pre + x.id, { at: x.aprovAviso, troca: false }); }
-  for (const [ref, { at, troca }] of apv) {
+  const poe = (ref, orig, quando, troca, ev) => { const p = apv.get(ref); if (!p) apv.set(ref, { orig, at: quando, troca, ev: [ev] }); else { p.ev.push(ev); if (orig > p.orig) Object.assign(p, { orig, at: quando, troca }); } };
+  for (const a of S.anexos) if (a.aviso) { const q = horaEvento(a.aviso, a.avisoOk, agora); if (q) poe(a.ref, a.aviso, q, !!a.troca, ['anexos', a.id, 'avisoOk']); }
+  for (const [pre, col] of [['nd:', 'nds'], ['rec:', 'recs'], ['g:', 'grade']]) for (const x of S[col])
+    if (x.aprovAviso) { const q = horaEvento(x.aprovAviso, x.aprovOk, agora); if (q) poe(pre + x.id, x.aprovAviso, q, false, [col, x.id, 'aprovOk']); }
+  for (const [ref, { orig, at, troca, ev }] of apv) {
     const al = alvoDoRef(ref), o = al && obra(al.oid); if (!o || stRef(ref, al.x) !== 'aprov' || !anexosDe(ref).length) continue;
     const x = al.x, num = x.num || '';
-    out.push({ tipo: 'aprov', k: `ap-${ref}-${at}`, at, msg: {
+    out.push({ tipo: 'aprov', k: `ap-${ref}-${orig}`, at, ev, msg: {
       title: `${troca ? 'ND aprovada corrigida' : 'Nova ND aprovada'} · ${obraNome(o)}`,
       body: `Empresa: ${empNome(o, al.emp)} · ${num ? 'ND ' + num + ' · ' : ''}competência ${mesCurto(al.comp)}${x.valor != null ? ' · ' + brl(x.valor) : ''}. PDF na Status.`,
       tag: 'aprov-' + ref, url: ref.startsWith('nd:') ? `./?nd=${ref.slice(3)}` : ref.startsWith('rec:') ? `./?rec=${ref.slice(4)}` : './' } });
@@ -1722,6 +1895,10 @@ async function enviarFila(forcar, extra) {
   const r = await fetch(`${SYNC_URL}/a/${SY.id}`, { method: 'PUT', cache: 'no-store', headers: { Authorization: 'Bearer ' + SY.tok, 'Content-Type': 'application/json' }, body: JSON.stringify({ items }) });
   if (!r.ok) throw new Error('fila ' + r.status);
   const j = await r.json();
+  // o servidor confirmou: marca os avisos de acontecimento como entregues (com a hora combinada)
+  let marcou = false;
+  for (const it of plano) for (const [col, id, campo] of it.ev || []) { const x = S[col].find(y => y.id === id); if (x && x[campo] !== it.at) { x[campo] = it.at; marcou = true; } }
+  if (marcou) save();
   if (j.gone && j.gone.length) { const n = S.subs.length; S.subs = S.subs.filter(x => !j.gone.includes(x.ep)); if (S.subs.length !== n) save(); }
   localStorage.setItem(KEY_FILA, JSON.stringify({ h: assin, t: Date.now() }));
 }
@@ -1831,8 +2008,8 @@ function importarArquivo(file) {
       const d = JSON.parse(rd.result);
       if (!d || !Array.isArray(d.nds) || !Array.isArray(d.obras)) throw 0;
       const subst = (UI_V1 || 'juntar') === 'subst';
-      confirmar(`${subst ? 'Substituir os dados atuais pelos' : 'Juntar aos dados atuais os'} do arquivo (${plural(d.obras.length, 'obra')}, ${plural(d.nds.length, 'ND')})?`, subst ? 'Substituir' : 'Juntar', () => {
-        const r = importarDados(d, subst); closeSheet(); render(); toast(`Importado: ${plural(r.obras, 'obra')}, ${plural(r.nds, 'ND')}`);
+      confirmar(`${subst ? 'Substituir os dados atuais pelos' : 'Juntar aos dados atuais os'} do arquivo (${plural(d.obras.length, 'obra')}, ${plural(d.nds.length, 'ND')}, ${plural((d.recs || []).length, 'recebida')}, ${plural((d.grade || []).length, 'mês do histórico', 'meses do histórico')}, ${plural((d.anexos || []).length, 'PDF')})?`, subst ? 'Substituir' : 'Juntar', () => {
+        const r = importarDados(d, subst); closeSheet(); render(); toast(`Importado: ${plural(r.obras, 'obra')}, ${plural(r.nds, 'ND')}, ${plural(r.recs, 'recebida')}, ${plural(r.grade, 'mês do histórico', 'meses do histórico')}, ${plural(r.anexos, 'PDF')}`);
       }, subst);
     } catch (e) { toast('Este arquivo não é um backup do app de NDs'); }
   };
@@ -1865,11 +2042,24 @@ function compacto(v) {
   if (a >= 1e3) return (v / 1e3).toLocaleString('pt-BR', { maximumFractionDigits: a >= 1e5 ? 0 : 1 }) + ' mil';
   return Math.round(v).toLocaleString('pt-BR');
 }
+/* Lê o valor digitado. Aceita 1.500 / 1.500,00 / 1500,5 / 1,500.00. Ponto seguido de 3 dígitos é milhar.
+   Valor negativo, mais de 2 casas decimais ou formato estranho viram NaN (o app mostra "Valor inválido"). */
 function lerValor(s) {
-  s = String(s || '').replace(/R\$|\s/g, '');
+  s = String(s ?? '').replace(/R\$|\s| /g, '');
   if (!s) return null;
-  if (s.includes(',')) s = s.replace(/\./g, '').replace(',', '.');
-  const v = Number(s); return isFinite(v) ? Math.round(v * 100) / 100 : NaN;
+  if (!/^[\d.,]+$/.test(s) || !/\d/.test(s)) return NaN;
+  const nP = (s.match(/\./g) || []).length, nV = (s.match(/,/g) || []).length;
+  let dec = null;
+  if (nP && nV) dec = s.lastIndexOf(',') > s.lastIndexOf('.') ? ',' : '.';
+  else if (nV) dec = nV === 1 ? ',' : null;
+  else if (nP) dec = nP === 1 && !/^\d{1,3}\.\d{3}$/.test(s) ? '.' : null;
+  const mil = dec === ',' ? '.' : dec === '.' ? ',' : (nV ? ',' : '.');
+  const i = dec ? s.lastIndexOf(dec) : s.length, int = s.slice(0, i), frac = dec ? s.slice(i + 1) : '';
+  if (!/^\d{0,2}$/.test(frac)) return NaN;
+  const m = mil === '.' ? /^(\d{1,3}(\.\d{3})+|\d*)$/ : /^(\d{1,3}(,\d{3})+|\d*)$/;
+  if (!m.test(int) || (!int && !frac)) return NaN;
+  const v = Number((int.split(mil).join('') || '0') + '.' + (frac || '0'));
+  return isFinite(v) ? Math.round(v * 100) / 100 : NaN;
 }
 const PRECISOES = [['exato', 'Exato'], ['inteiro', 'Sem centavos'], ['resumido', 'Resumido']];
 let PREC = (() => { try { return localStorage.getItem('nds2.stPrec') || 'exato'; } catch (e) { return 'exato'; } })();
@@ -2138,9 +2328,9 @@ async function exportarStatus() {
 /* ---------- folha da célula ---------- */
 let CEL = null, REDRAW = null;
 function formCelula(oid, emp, comp) {
-  CEL = { oid, emp, comp };
   const o = obra(oid); if (!o) return;
   const c = celula(oid, emp, comp);
+  CEL = { oid, emp, comp, base: c.obj ? { st: c.obj.st, valor: c.obj.valor ?? null, paga: c.obj.paga ?? null } : {} };
   REDRAW = () => formCelula(oid, emp, comp);
   const tit = `${esc(obraNome(o))} · ${esc(empNome(o, emp))} · ${mesCurto(comp)}`;
   const pill = st => st ? `<span class="pill stp ${st}"><i></i>${ST_CEL[st].nome}</span>` : `<span class="pill dim"><i></i>Sem ND</span>`;
@@ -2182,6 +2372,8 @@ async function subirArquivo(file, ref) {
   if (file.size > ARQ_MAX) { toast('Arquivo maior que 25 MB'); return; }
   if (!/pdf$/i.test(file.type) && !/\.pdf$/i.test(file.name)) { toast('Escolha um arquivo PDF'); return; }
   const buf = new Uint8Array(await file.arrayBuffer()), kRaw = crypto.getRandomValues(new Uint8Array(32));
+  if (!buf.length) { toast('O arquivo está vazio'); return; }
+  if (!dec.decode(buf.subarray(0, 1024)).includes('%PDF-')) { toast('Este arquivo não é um PDF válido'); return; }
   const anteriores = anexosDe(ref).map(x => x.id); let novo = null;
   const key = await crypto.subtle.importKey('raw', kRaw, 'AES-GCM', false, ['encrypt']);
   const partes = [], total = Math.max(1, Math.ceil(buf.length / ARQ_PARTE));
@@ -2245,13 +2437,14 @@ async function sugerirValor(a, buf, anteriores) {
   const al = alvoDoRef(a.ref); if (!al) return;
   if (L.valor != null) { a.lido = { valor: L.valor, comp: L.comp, obra: L.obra }; save(); }
   const atual = al.x.valor ?? null, o = obra(al.oid);
-  if (!anteriores.length && (L.valor == null || L.valor === atual)) { if (L.valor != null) toast('O valor do PDF confere com a Status'); return; }
-  SUG = { aid: a.id, ref: a.ref, valor: L.valor, ant: anteriores, volta: REDRAW };
-  REDRAW = null;
   const avisos = [];
   if (L.comp && L.comp !== al.comp) avisos.push(`O PDF é de ${mesCurto(L.comp)}, mas foi anexado em ${mesCurto(al.comp)}.`);
   if (L.obra && o && String(o.num) !== L.obra) avisos.push(`O PDF é da Obra ${L.obra}, mas foi anexado na ${obraNome(o)}.`);
   if (L.valor != null && !L.conf) avisos.push('O total apareceu só uma vez no PDF. Confira antes de usar.');
+  // só dispensa a conferência quando valor, mês e obra batem
+  if (!anteriores.length && !avisos.length && (L.valor == null || L.valor === atual)) { toast(L.valor != null ? 'O valor do PDF confere com a Status' : 'Não encontrei o valor neste PDF. Confira à mão.'); return; }
+  SUG = { aid: a.id, ref: a.ref, valor: L.valor, ant: anteriores, volta: REDRAW };
+  REDRAW = null;
   const antNomes = anteriores.map(id => (S.anexos.find(x => x.id === id) || {}).nome).filter(Boolean);
   openSheet(`${cab('Conferir o PDF')}
     <p class="muted" style="margin:-6px 0 14px">${esc(obraNome(o))} · ${esc(empNome(o, al.emp))} · ${mesCurto(al.comp)}</p>
@@ -2259,7 +2452,7 @@ async function sugerirValor(a, buf, anteriores) {
       <p class="hint">${esc(a.nome)}${L.comp ? ` · competência ${mesCurto(L.comp)}` : ''}${L.obra ? ` · Obra ${esc(L.obra)}` : ''}</p>`
       : `<p style="margin-bottom:12px">Não encontrei o valor total neste PDF. O valor da Status não muda.</p>`}
     ${avisos.map(t => `<div class="aviso">${esc(t)}</div>`).join('')}
-    ${antNomes.length ? `<label class="switch" style="margin-top:6px"><span>Substituir o PDF anterior<small class="muted" style="display:block;font-weight:400">${esc(antNomes.join(', '))} será apagado. Use quando este for a versão corrigida.</small></span><input type="checkbox" id="sgTroca" checked></label>` : ''}
+    ${antNomes.length ? `<label class="switch" style="margin-top:6px"><span>Substituir o PDF anterior<small class="muted" style="display:block;font-weight:400">${esc(antNomes.join(', '))} será apagado. Ligue só quando este for a versão corrigida.</small></span><input type="checkbox" id="sgTroca"></label>` : ''}
     <div class="actions">${L.valor != null && L.valor !== atual
       ? `<button class="btn" data-act="sgOk" data-id="0">Manter ${atual == null ? 'sem valor' : 'o valor atual'}</button><button class="btn pri" data-act="sgOk" data-id="1">Usar ${brl(L.valor)}</button>`
       : `<button class="btn pri" data-act="sgOk" data-id="0">Concluir</button>`}</div>`);
@@ -2378,22 +2571,23 @@ const A2 = {
   stLimpar: () => { ui.stObra = ''; ui.stSts = []; ui.stDe = ''; ui.stAte = ''; ui.stModo = 'mes'; render(); },
   stExcel: () => exportarStatus(),
   cel: id => { const [oid, emp, comp] = partes(id); formCelula(oid, emp, comp); },
-  ceSt: k => { document.querySelectorAll('#ceSt button').forEach(b => b.classList.toggle('on', b.dataset.id === k)); const p = $('#cePagaOk'); if (p) p.checked = k === 'paga'; },
+  ceSt: k => { document.querySelectorAll('#ceSt button').forEach(b => b.classList.toggle('on', b.dataset.id === k)); const p = $('#cePagaOk'); if (p) p.checked = k === 'paga'; if (k !== 'paga' && $('#cePaga')) $('#cePaga').value = ''; },
   salvarCel: () => {
     const { oid, emp, comp } = CEL, c = celula(oid, emp, comp), o = obra(oid);
     const v = lerValor(val('ceValor')); if (Number.isNaN(v)) { toast('Valor inválido'); return; }
     const pagaOk = $('#cePagaOk').checked, pagaEm = val('cePaga');
-    const paga = pagaOk || pagaEm ? (pagaEm || true) : null;
+    const paga = pagaOk ? (pagaEm || true) : null;
+    const base = CEL.base || {};
     if (c.tipo === 'nd' || c.tipo === 'rec') {
-      const x = c.obj; x.valor = v; if (paga) x.paga = paga; else delete x.paga;
-      reg(`${obraNome(o)} · ${empNome(o, emp)} · ${mesCurto(comp)}: valor ${brl(v)}${paga ? ', paga' : ''}`, c.tipo === 'nd' ? x.id : undefined);
+      const x = c.obj, mud = aplicarMud(x, base, { valor: v, paga }, ['valor', 'paga']);
+      if (mud.length) reg(`${obraNome(o)} · ${empNome(o, emp)} · ${mesCurto(comp)}: valor ${brl(x.valor)}${x.paga ? ', paga' : ''}`, c.tipo === 'nd' ? x.id : undefined);
     } else {
       let st = ($('#ceSt .on') || {}).dataset?.id || 'env';
       if (paga) st = 'paga'; else if (st === 'paga') st = 'aprov';
       const id = gradeId(oid, emp, comp); let g = S.grade.find(x => x.id === id);
       if (!g) { g = { id, obra: oid, emp, comp }; S.grade.push(g); }
-      g.st = st; g.valor = v; if (paga) g.paga = paga; else delete g.paga;
-      reg(`${obraNome(o)} · ${empNome(o, emp)} · ${mesCurto(comp)}: ${ST_CEL[st].nome.toLowerCase()}${v != null ? ' ' + brl(v) : ''}`);
+      aplicarMud(g, g.st ? base : {}, { st, valor: v, paga }, ['st', 'valor', 'paga']);
+      reg(`${obraNome(o)} · ${empNome(o, emp)} · ${mesCurto(comp)}: ${ST_CEL[g.st].nome.toLowerCase()}${g.valor != null ? ' ' + brl(g.valor) : ''}`);
     }
     save(); render(); REDRAW && REDRAW(); toast('Salvo');
   },
@@ -2443,7 +2637,11 @@ const A = {
   abrirObra: id => abrir({ t: 'obra', id, de: ui.view && ['busca'].includes(ui.view.t) ? ui.view : null }),
   abrirBusca: () => { abrir({ t: 'busca', de: ui.view && ui.view.t !== 'busca' ? ui.view : null }); setTimeout(() => $('#bq')?.focus(), 40); },
   maisMenu: () => menuMais(),
-  sair: () => confirmar('Sair deste aparelho? Os dados ficam guardados na nuvem.', 'Sair', () => sair(), false),
+  sair: async () => {
+    if (SY && SY.pend) { toast('Enviando alterações…'); await sincronizar(); }
+    if (SY && SY.pend) confirmar('Há alterações feitas neste aparelho que ainda não foram para a nuvem, porque não há conexão. Se sair agora, elas se perdem. Conecte-se e espere aparecer "Sincronizado" antes de sair.', 'Sair e perder', () => sair(), true);
+    else confirmar('Sair deste aparelho? Os dados ficam guardados na nuvem.', 'Sair', () => sair(), false);
+  },
   authTela: t => { AUTH = { tela: t }; render(); },
   syncAgora: () => sincronizar(true),
 
@@ -2458,16 +2656,23 @@ const A = {
     if (!O.num) { toast('Informe o número da obra'); return; }
     if (S.obras.some(o => o.id !== O.id && String(o.num) === String(O.num))) { toast(`Já existe a obra ${O.num}`); return; }
     const { novo, ...d } = O; d.prox = d.prox ? +d.prox : ''; d.consorciada = d.empresas.map(e => e.nome).join(', ');
-    const i = S.obras.findIndex(o => o.id === d.id);
-    if (i >= 0) S.obras[i] = { ...S.obras[i], ...d }; else S.obras.push(d);
+    const atual = obra(d.id);
+    if (atual && O0) {
+      const b = { ...O0, prox: O0.prox ? +O0.prox : '', consorciada: (O0.empresas || []).map(e => e.nome).join(', ') };
+      aplicarMud(atual, b, d, ['num', 'consorcio', 'pct', 'prox', 'contato', 'cats', 'empresas', 'consorciada']);
+    } else if (!atual) S.obras.push(d);
     reg(`${novo ? 'cadastrou' : 'editou'} a obra ${d.num}`);
     save(); closeSheet(); render(); toast(novo ? 'Obra cadastrada' : 'Obra atualizada');
   },
   excluirObra: () => {
-    const qtd = S.nds.filter(n => n.obra === O.id).length;
-    confirmar(`Excluir a ${obraNome(O)}${qtd ? ` e as ${plural(qtd, 'ND')} dela` : ''}? Não dá para desfazer.`, 'Excluir', () => {
-      S.obras = S.obras.filter(o => o.id !== O.id); S.nds = S.nds.filter(n => n.obra !== O.id);
-      reg(`excluiu a obra ${O.num}`);
+    const oid = O.id, nds = S.nds.filter(n => n.obra === oid), recs = S.recs.filter(r => r.obra === oid), gr = S.grade.filter(g => g.obra === oid);
+    const refs = new Set([...nds.map(n => 'nd:' + n.id), ...recs.map(r => 'rec:' + r.id), ...gr.map(g => 'g:' + g.id)]), anx = S.anexos.filter(a => refs.has(a.ref));
+    const junto = [nds.length && plural(nds.length, 'ND emitida', 'NDs emitidas'), recs.length && plural(recs.length, 'ND recebida', 'NDs recebidas'),
+      gr.length && plural(gr.length, 'mês do histórico', 'meses do histórico'), anx.length && plural(anx.length, 'PDF anexado', 'PDFs anexados')].filter(Boolean);
+    confirmar(`Excluir a ${obraNome(O)}?${junto.length ? ` Saem junto: ${junto.join(', ')}.` : ''} Não dá para desfazer pelo app. Se quiser guardar, exporte um backup antes.`, 'Excluir', () => {
+      S.obras = S.obras.filter(o => o.id !== oid); S.nds = S.nds.filter(n => n.obra !== oid); S.recs = S.recs.filter(r => r.obra !== oid);
+      S.grade = S.grade.filter(g => g.obra !== oid); S.anexos = S.anexos.filter(a => !refs.has(a.ref));
+      reg(`excluiu a obra ${O.num}${junto.length ? ' (' + junto.join(', ') + ')' : ''}`);
       save(); closeSheet(); ui.view = null; ui.tab = 'obras'; render(); toast('Obra excluída');
     });
   },
@@ -2485,18 +2690,14 @@ const A = {
     const o = obra(N.obra), valor = lerValor(N.valorTxt);
     if (Number.isNaN(valor)) { toast('Valor inválido'); return; }
     if (N.edit) {
-      const n = nd(N.id), mud = [];
-      if (n.comp !== N.comp) mud.push(`competência para ${mesCurto(N.comp)}`);
-      if (String(n.num) !== String(N.num)) mud.push(`número para ${N.num}`);
-      if (respND(n) !== N.resp) mud.push(`responsável para ${nomeU(N.resp)}`);
-      if ((n.valor ?? null) !== valor) mud.push(`valor para ${brl(valor)}`);
-      if (!!n.paga !== !!N.paga) mud.push(N.paga ? 'como paga' : 'como não paga');
-      n.comp = N.comp; n.num = N.num; n.resp = N.resp; n.valor = valor; if (N.paga) n.paga = N.paga; else delete n.paga;
-      if (mud.length) reg(`alterou ${mud.join(', ')}`, n.id);
+      const n = nd(N.id); if (!n) { toast('Esta ND foi excluída por outra pessoa'); closeSheet(); render(); return; }
+      const ks = aplicarMud(n, N.base, { comp: N.comp, num: String(N.num), resp: N.resp, valor, paga: N.paga }, ['comp', 'num', 'resp', 'valor', 'paga']);
+      const txt = { comp: `competência para ${mesCurto(N.comp)}`, num: `número para ${N.num}`, resp: `responsável para ${nomeU(N.resp)}`, valor: `valor para ${brl(valor)}`, paga: N.paga ? 'como paga' : 'como não paga' };
+      if (ks.length) reg(`alterou ${ks.map(k => txt[k]).join(', ')}`, n.id);
       save(); closeSheet(); render(); toast('ND atualizada'); return;
     }
     const e0 = etapas()[0], agora = nowStr();
-    const n = { id: uid(), obra: N.obra, comp: N.comp, num: N.num, etapa: e0.id, criada: agora, resp: N.resp, por: EU.uid,
+    const n = { id: idFixo('nd', N.obra, N.comp), obra: N.obra, comp: N.comp, num: N.num, etapa: e0.id, criada: agora, resp: N.resp, por: EU.uid,
       hist: [{ id: uid(), etapa: e0.id, em: agora, por: EU.uid }], rodadas: [], notas: [],
       itens: o.cats.filter(c => N.cats.includes(c.id)).map(c => ({ id: uid(), cat: c.id, nome: c.nome, st: 'pend', notas: [] })) };
     if (valor != null) n.valor = valor; if (N.paga) n.paga = N.paga;
@@ -2604,9 +2805,9 @@ const A = {
   salvarNota: id => {
     const [ctx, xid] = partes(id), a = alvoNotas(ctx), x = a && a.arr.find(y => y.id === xid); if (!x) return;
     const t = val('ntTxt').trim(); if (!t) { toast('A anotação está vazia'); return; }
-    x.txt = t; x.tarefa = $('#ntTar').checked;
-    if (x.tarefa) { x.data = val('ntData') || undefined; x.hora = val('ntHora') || undefined; } else { delete x.data; delete x.hora; delete x.feito; delete x.feitoEm; }
-    if (!x.data) delete x.data; if (!x.hora) delete x.hora;
+    const tar = $('#ntTar').checked;
+    aplicarMud(x, NT0 || {}, { txt: t, tarefa: tar, data: tar ? val('ntData') || null : null, hora: tar ? val('ntHora') || null : null }, ['txt', 'tarefa', 'data', 'hora']);
+    if (!x.tarefa) { delete x.tarefa; delete x.data; delete x.hora; delete x.feito; delete x.feitoEm; }
     reg('editou uma anotação', a.n.id);
     save(); render(); if (a.it) formItem(a.n.id, a.it.id); else closeSheet(); toast('Salvo');
   },
@@ -2633,7 +2834,11 @@ const A = {
 
   /* NDs recebidas */
   novaRec: () => formRec(null),
-  abrirRec: id => { if (!S.recs.some(r => r.id === id)) return; formRec(id); },
+  abrirRec: id => {
+    const r = S.recs.find(x => x.id === id); if (!r) return;
+    if (!obra(r.obra)) { RC = { id, existe: true }; confirmar('Esta ND recebida é de uma obra que foi excluída. Excluir o registro também?', 'Excluir', () => A.excluirRec.cf()); return; }
+    formRec(id);
+  },
   salvarRec: () => {
     const f = lerRec(), valor = lerValor(f.valorTxt);
     const o = obra(f.obra), emp = f.emp || (empresas(o)[0] || {}).id || '';
@@ -2643,17 +2848,20 @@ const A = {
     if (Number.isNaN(valor)) { toast('Valor inválido'); return; }
     if (S.recs.some(x => x.id !== RC.id && x.obra === d.obra && x.comp === d.comp && empRec(x) === emp)) { toast(`Já existe ND recebida de ${empNome(o, emp)} em ${mesCurto(d.comp)}`); return; }
     if (RC.existe) {
-      const r = S.recs.find(x => x.id === RC.id); Object.assign(r, d); r.valor = valor; if (f.paga) r.paga = f.paga; else delete r.paga;
-      if (r.hist[0] && r.hist[0].st === 'analise') r.hist[0].em = d.receb;
+      const r = S.recs.find(x => x.id === RC.id); if (!r) { toast('Este registro foi excluído por outra pessoa'); closeSheet(); render(); return; }
+      const ks = aplicarMud(r, RC.base || {}, { ...d, valor, paga: f.paga }, ['obra', 'comp', 'num', 'receb', 'emp', 'valor', 'paga']);
+      if (ks.includes('receb') && r.hist[0] && r.hist[0].st === 'analise') r.hist[0].em = d.receb;
+      RC.base = baseRec(r);
       reg(`editou a ND recebida da ${obraNome(o)}${d.num ? ' (ND ' + d.num + ')' : ''}`);
       save(); render(); drawRec(); toast('Dados salvos'); return;
     }
+    RC.id = idFixo('rc', d.obra, emp, d.comp);
     const nova = { id: RC.id, ...d, st: 'analise', por: EU.uid, hist: [{ id: uid(), st: 'analise', em: d.receb, por: EU.uid }] };
     if (valor != null) nova.valor = valor; if (f.paga) nova.paga = f.paga;
     adotarGrade(d.obra, emp, d.comp, nova, 'rec:' + nova.id);
     S.recs.push(nova);
     reg(`registrou ND recebida da ${obraNome(o)}${d.num ? ' (ND ' + d.num + ')' : ''}`);
-    RC.existe = true; save(); render(); drawRec(); toast('ND recebida registrada');
+    RC.existe = true; RC.base = baseRec(nova); save(); render(); drawRec(); toast('ND recebida registrada');
   },
   recPasso: st => {
     const r = S.recs.find(x => x.id === RC.id); if (!r) return;
@@ -2666,11 +2874,7 @@ const A = {
     const r = S.recs.find(x => x.id === RC.id); if (!r || r.hist.length < 2) return;
     r.hist = r.hist.filter(h => h.id !== hid); r.st = recUlt(r).st; save(); render(); drawRec();
   },
-  excluirRec: () => confirmar('Excluir o registro desta ND recebida?', 'Excluir', () => {
-    const r = S.recs.find(x => x.id === RC.id); S.recs = S.recs.filter(x => x.id !== RC.id);
-    if (r) reg(`excluiu a ND recebida da ${obraNome(obra(r.obra))}${r.num ? ' (ND ' + r.num + ')' : ''}`);
-    save(); closeSheet(); render(); toast('Excluída');
-  }),
+  excluirRec: () => confirmar('Excluir o registro desta ND recebida?', 'Excluir', () => A.excluirRec.cf()),
 
   /* etapas */
   novaEtapa: () => formEtapa(null),
@@ -2798,6 +3002,11 @@ const A = {
   },
 };
 
+A.excluirRec.cf = () => {
+  const r = S.recs.find(x => x.id === RC.id); S.recs = S.recs.filter(x => x.id !== RC.id);
+  if (r) { reg(`excluiu a ND recebida da ${obraNome(obra(r.obra))}${r.num ? ' (ND ' + r.num + ')' : ''}`); }
+  save(); closeSheet(); render(); toast('Excluída');
+};
 Object.assign(A, A2, {
   oAddEmp: () => { lerObra(); addEmpsObra(); drawObra(); setTimeout(() => $('#oEmp')?.focus(), 50); },
   oRemEmp: id => { lerObra(); O.empresas = O.empresas.filter(e => e.id !== id); drawObra(); },
@@ -2842,6 +3051,10 @@ document.addEventListener('submit', async e => {
 document.addEventListener('change', async e => {
   const t = e.target;
   if (t.id === 'fileImp' && t.files[0]) { importarArquivo(t.files[0]); t.value = ''; return; }
+  /* "Paga": preencher a data liga a chave; desligar a chave limpa a data */
+  const PG = { dPaga: 'dPagaOk', rcPaga: 'rcPagaOk', cePaga: 'cePagaOk' }, PGd = { dPagaOk: 'dPaga', rcPagaOk: 'rcPaga', cePagaOk: 'cePaga' };
+  if (PG[t.id]) { const c = $('#' + PG[t.id]); if (c && t.value) c.checked = true; return; }
+  if (PGd[t.id]) { const d = $('#' + PGd[t.id]); if (d && !t.checked) d.value = ''; return; }
   if (t.id === 'fileAnexo' && t.files[0]) { const f = t.files[0], ref = t.dataset.ref; t.value = ''; subirArquivo(f, ref); return; }
   if (t.id === 'fileStatus' && t.files[0]) {
     const rd = new FileReader(), file = t.files[0]; t.value = '';
