@@ -2,7 +2,7 @@
 /* =========================================================
    NDs · Versátil — versão 2 (multiusuário)
    ========================================================= */
-const VERSAO = '2.5';
+const VERSAO = '2.6';
 const KEY = 'nds2.dados', KEY_SYNC = 'nds2.sync', KEY_EU = 'nds2.eu', KEY_DIR = 'nds2.dirOk', KEY_PIN = 'nds2.admPub';
 const SALT = 'versatil-nds-v2', SALT_V1 = 'versatil-nds-v1';
 const SYNC_URL = 'https://caderno-sync.lc-br.workers.dev';
@@ -2125,7 +2125,17 @@ function mesesStatus() {
 }
 const stSel = () => ui.stSts || [];
 const passaSt = st => !!st && (!stSel().length || stSel().includes(st));
-const linhasFiltradas = () => linhasStatus().filter(({ o }) => !ui.stObra || o.id === ui.stObra);
+const linhasFiltradas = () => linhasStatus().filter(({ o }) => !ui.stObra || o.id === ui.stObra)
+  .map(({ o, emps }) => ({ o, emps: ui.stEmp ? emps.filter(e => e === ui.stEmp) : emps })).filter(x => x.emps.length);
+/* empresas para o filtro: Versátil e as consorciadas (das obras filtradas), sem repetir nome */
+function empresasFiltro() {
+  const m = new Map();
+  for (const o of obrasOrd()) if (!ui.stObra || o.id === ui.stObra) for (const e of empresas(o)) if (!m.has(e.id)) m.set(e.id, e.nome);
+  return [['v', 'Versátil'], ...[...m].sort((a, b) => a[1].localeCompare(b[1], 'pt-BR'))];
+}
+const nomeEmpFiltro = id => (empresasFiltro().find(e => e[0] === id) || [, ''])[1];
+/* parte do nome dos arquivos baixados com os filtros de obra e empresa */
+const nomeFiltros = () => `${ui.stObra ? obraNome(obra(ui.stObra)) + ' ' : ''}${ui.stEmp ? nomeEmpFiltro(ui.stEmp).replace(/[\\/:*?"<>|]/g, '-') + ' ' : ''}`;
 function somaStatus() {
   const t = { receber: 0, nReceber: 0, pagar: 0, nPagar: 0, env: 0, aguard: 0, totV: 0, nTotV: 0, totC: 0, nTotC: 0 };
   for (const { o, emps } of linhasFiltradas()) for (const emp of emps) for (const comp of mesesStatus()) {
@@ -2163,22 +2173,25 @@ function campoPeriodo(de, ate) {
   if (modoPer() === 'ano') return `<div class="per"><span>de</span>${selAno('stAnoDe', de.slice(0, 4))}<span>até</span>${selAno('stAnoAte', ate.slice(0, 4))}</div>`;
   return `<div class="per"><span class="grp2">${selMes('stDeM', de.slice(5))}${selAno('stDeA', de.slice(0, 4))}</span><span>até</span><span class="grp2">${selMes('stAteM', ate.slice(5))}${selAno('stAteA', ate.slice(0, 4))}</span></div>`;
 }
-const filtrosAtivos = () => !!(ui.stObra || stSel().length || ui.stDe || ui.stAte);
+const filtrosAtivos = () => !!(ui.stObra || ui.stEmp || stSel().length || ui.stDe || ui.stAte);
 function descFiltros() {
   const { de, ate } = periodoStatus(), p = [];
   p.push(ui.stObra ? obraNome(obra(ui.stObra)) : 'Todas as obras');
+  p.push(ui.stEmp ? nomeEmpFiltro(ui.stEmp) : 'Todas as empresas');
   p.push(`${mesCurto(de)} a ${mesCurto(ate)}`);
   p.push(stSel().length ? stSel().map(k => ST_CEL[k].nome).join(', ') : 'Todas as situações');
   return p.join(' · ');
 }
 function vStatus() {
   if (ui.stObra && !obra(ui.stObra)) ui.stObra = '';
+  if (ui.stEmp && !empresasFiltro().some(e => e[0] === ui.stEmp)) ui.stEmp = '';
   const meses = mesesStatus(), t = somaStatus(), atual = compPadrao(), linhas = linhasFiltradas(), { de, ate } = periodoStatus(), pa = presetAtivo();
   if (!linhasStatus().length) return `<div class="ph"><div><h1>Status</h1></div></div><div class="card"><div class="empty">Cadastre as obras para ver o status.</div></div>`;
   const legenda = ORD_CEL.map(k => `<span class="lg"><i class="sw ${k}"></i>${ST_CEL[k].nome}</span>`).join('');
   const presets = [['12', 'Últimos 12 meses'], ['ano', 'Este ano'], ['tudo', 'Tudo']];
   const filtros = `<div class="card stfil">
     <div class="fg"><label for="stObraSel">Obra</label><select id="stObraSel" data-sel="stObra"><option value="">Todas as obras</option>${obrasOrd().map(o => `<option value="${o.id}" ${ui.stObra === o.id ? 'selected' : ''}>${esc(obraNome(o))}${o.consorcio ? ' · ' + esc(o.consorcio) : ''}</option>`).join('')}</select></div>
+    <div class="fg"><label for="stEmpSel">Empresa</label><select id="stEmpSel" data-sel="stEmp"><option value="">Todas as empresas</option>${empresasFiltro().map(([id, nome]) => `<option value="${id}" ${ui.stEmp === id ? 'selected' : ''}>${esc(nome)}</option>`).join('')}</select></div>
     <div class="fg"><label>Período <span class="seg mini modo">${[['mes', 'Por mês'], ['ano', 'Por ano']].map(([k, tx]) => `<button class="${modoPer() === k ? 'on' : ''}" data-act="stModo" data-id="${k}">${tx}</button>`).join('')}</span></label>${campoPeriodo(de, ate)}
       <div class="seg mini">${presets.map(([k, tx]) => `<button class="${pa === k ? 'on' : ''}" data-act="stPer" data-id="${k}">${tx}</button>`).join('')}</div></div>
     <div class="fg"><label>Situação <span class="muted" style="font-weight:400">(pode marcar várias)</span></label><div class="chips">${FILTRO_ST.map(([k, tx]) => `<button class="chip stc ${k} ${stSel().includes(k) ? 'on' : ''}" data-act="stSt" data-id="${k}"><i class="sw ${k}"></i>${tx}</button>`).join('')}</div></div>
@@ -2233,7 +2246,7 @@ function vPdfsStatus() {
     ${l.length ? `<div class="tw"><table><thead><tr><th>Mês</th><th>Obra</th><th>Empresa</th><th>Arquivo</th><th></th></tr></thead><tbody>
       ${l.map(({ a, o, emp, m }) => `<tr><td>${mesCurto(m)}</td><td>${esc(obraNome(o))}</td><td>${esc(empNome(o, emp))}</td><td class="hide-m">${esc(a.nome)} <span class="muted">· ${tamTxt(a.tam)}</span></td>
         <td style="text-align:right;white-space:nowrap"><button class="btn sm ghost" data-act="abrirArq" data-id="${a.id}">Abrir</button> <button class="btn sm" data-act="baixArq" data-id="${a.id}">${ico('download')}Baixar</button></td></tr>`).join('')}
-    </tbody></table></div>` : `<div class="empty">Nenhum PDF anexado no período e nas obras filtrados.</div>`}</div>`;
+    </tbody></table></div>` : `<div class="empty">Nenhum PDF anexado com os filtros atuais.</div>`}</div>`;
 }
 let BAIXANDO = '';
 async function baixarTodosPdfs() {
@@ -2250,7 +2263,7 @@ async function baixarTodosPdfs() {
       arqs.push({ nome: n, dados });
     }
     const { de, ate } = periodoStatus();
-    const blob = new Blob([zipar(arqs)], { type: 'application/zip' }), nome = `PDFs NDs ${ui.stObra ? obraNome(obra(ui.stObra)) + ' ' : ''}${de}${de !== ate ? ' a ' + ate : ''}.zip`;
+    const blob = new Blob([zipar(arqs)], { type: 'application/zip' }), nome = `PDFs NDs ${nomeFiltros()}${de}${de !== ate ? ' a ' + ate : ''}.zip`;
     BAIXANDO = ''; render();
     const file = new File([blob], nome, { type: 'application/zip' });
     if (ehIOS && navigator.canShare && navigator.canShare({ files: [file] })) { try { await navigator.share({ files: [file] }); } catch (e) {} return; }
@@ -2318,7 +2331,7 @@ function planilhaLivre(rows, larg, freezeRow, freezeCol) {
 }
 async function exportarStatus() {
   const { de, ate } = periodoStatus();
-  const blob = xlsxStatus(), nome = `Status NDs ${ui.stObra ? obraNome(obra(ui.stObra)) + ' ' : ''}${de}${de !== ate ? ' a ' + ate : ''}.xlsx`;
+  const blob = xlsxStatus(), nome = `Status NDs ${nomeFiltros()}${de}${de !== ate ? ' a ' + ate : ''}.xlsx`;
   const file = new File([blob], nome, { type: blob.type });
   try { if (ehIOS && navigator.canShare && navigator.canShare({ files: [file] })) { await navigator.share({ files: [file] }); return; } }
   catch (e) { if (e.name === 'AbortError') return; }
@@ -2568,7 +2581,7 @@ const A2 = {
     render();
   },
   stSt: k => { const l = stSel(); ui.stSts = l.includes(k) ? l.filter(x => x !== k) : [...l, k]; render(); },
-  stLimpar: () => { ui.stObra = ''; ui.stSts = []; ui.stDe = ''; ui.stAte = ''; ui.stModo = 'mes'; render(); },
+  stLimpar: () => { ui.stObra = ''; ui.stEmp = ''; ui.stSts = []; ui.stDe = ''; ui.stAte = ''; ui.stModo = 'mes'; render(); },
   stExcel: () => exportarStatus(),
   cel: id => { const [oid, emp, comp] = partes(id); formCelula(oid, emp, comp); },
   ceSt: k => { document.querySelectorAll('#ceSt button').forEach(b => b.classList.toggle('on', b.dataset.id === k)); const p = $('#cePagaOk'); if (p) p.checked = k === 'paga'; if (k !== 'paga' && $('#cePaga')) $('#cePaga').value = ''; },
@@ -3074,6 +3087,7 @@ document.addEventListener('change', async e => {
     ui.stDe = de; ui.stAte = ate; render(); return;
   }
   if (t.dataset.sel === 'stObra') { ui.stObra = t.value; render(); return; }
+  if (t.dataset.sel === 'stEmp') { ui.stEmp = t.value; render(); return; }
   if (t.dataset.sel === 'stPrec') { PREC = t.value; try { localStorage.setItem('nds2.stPrec', PREC); } catch (e) {} render(); return; }
   if (t.dataset.redraw === 'nd') { lerND(); const o = obra(N.obra); N.num = proxNum(o); N.cats = o.cats.map(c => c.id); drawND(); return; }
   if (t.dataset.aba) {
