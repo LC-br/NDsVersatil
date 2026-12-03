@@ -2,7 +2,7 @@
 /* =========================================================
    NDs · Versátil — versão 2 (multiusuário)
    ========================================================= */
-const VERSAO = '2.1';
+const VERSAO = '2.4';
 const KEY = 'nds2.dados', KEY_SYNC = 'nds2.sync', KEY_EU = 'nds2.eu', KEY_DIR = 'nds2.dirOk', KEY_PIN = 'nds2.admPub';
 const SALT = 'versatil-nds-v2', SALT_V1 = 'versatil-nds-v1';
 const SYNC_URL = 'https://caderno-sync.lc-br.workers.dev';
@@ -47,6 +47,7 @@ const AVISOS = [
   ['doc', 'Documento solicitado e não recebido'],
   ['rec', 'ND recebida parada'],
   ['tarefa', 'Tarefas com data'],
+  ['aprov', 'Nova ND aprovada (com PDF na Status)'],
   ['fin', 'ND enviada ao financeiro'],
   ['diario', 'Resumo diário'],
   ['semanal', 'Resumo semanal'],
@@ -121,6 +122,9 @@ const feriado = ds => feriados(+ds.slice(0, 4)).get(ds);
 const util = ds => { const w = dow(ds); return w !== 0 && w !== 6 && !feriado(ds); };
 function addUteis(ds, n) { let d = ds, c = 0, g = 0; while (c < n && g++ < 400) { d = addD(d, 1); if (util(d)) c++; } return d; }
 function uteisEntre(a, b) { let n = 0, d = a, g = 0; while (d < b && g++ < 800) { d = addD(d, 1); if (util(d)) n++; } return n; }
+const difUteis = (a, b) => b >= a ? uteisEntre(a, b) : -uteisEntre(b, a);
+function subUteis(ds, n) { let d = ds, c = 0, g = 0; while (c < n && g++ < 400) { d = addD(d, -1); if (util(d)) c++; } return d; }
+const nUteis = n => plural(n, 'dia útil', 'dias úteis');
 
 /* =========================================================
    DADOS
@@ -161,9 +165,16 @@ function itensSync(st) {
 const semU = o => { const { u, ...r } = o; return JSON.stringify(r); };
 let SNAP = new Map();
 function tirarFoto() { SNAP = new Map(itensSync(S).map(([k, o]) => [k, semU(o)])); }
+/* ND que passa a "aprovada" e já tem PDF anexado: marca para o aviso do financeiro */
+function checarAprov(k, o, ant, agora) {
+  const col = k.slice(0, k.indexOf(':')), pre = { nds: 'nd:', recs: 'rec:', grade: 'g:' }[col];
+  if (!pre || ant == null) return;
+  try { if (stRef(pre + o.id, o) !== 'aprov' || stRef(pre + o.id, JSON.parse(ant)) === 'aprov') return; } catch (e) { return; }
+  if (anexosDe(pre + o.id).length) o.aprovAviso = agora + 60e3;
+}
 function carimbar() {
   const agora = Date.now(), vistos = new Set();
-  for (const [k, o] of itensSync(S)) { vistos.add(k); if (SNAP.get(k) !== semU(o)) o.u = agora; if (S.del[k] && S.del[k] <= (o.u || 0)) delete S.del[k]; }
+  for (const [k, o] of itensSync(S)) { vistos.add(k); if (SNAP.get(k) !== semU(o)) { checarAprov(k, o, SNAP.get(k), agora); o.u = agora; } if (S.del[k] && S.del[k] <= (o.u || 0)) delete S.del[k]; }
   for (const k of SNAP.keys()) if (!vistos.has(k)) S.del[k] = agora;
   const limite = agora - 180 * 864e5; for (const k in S.del) if (S.del[k] < limite) delete S.del[k];
   tirarFoto();
@@ -194,6 +205,11 @@ const usuarioLogin = l => usuarios().find(u => norm(u.login) === norm(l));
 const cargo = id => cargos().find(c => c.id === id);
 const eu = () => EU && usuario(EU.uid);
 const souAdm = () => !!(eu() && eu().admin);
+/* o que cada cargo vê (sem a lista = vê tudo; administrador vê tudo) */
+const PERMS = [['painel', 'Painel'], ['status', 'Status'], ['nds', 'NDs emitidas'], ['recebidas', 'NDs recebidas'], ['obras', 'Obras'], ['tarefas', 'Tarefas'], ['ind', 'Indicadores'],
+  ['busca', 'Buscar e anotações'], ['equipe', 'Ajustes da equipe', 'etapas, prazos e feriados'], ['dados', 'Exportar planilha e backup']];
+function pode(k) { const u = eu(); if (!u) return false; if (u.admin) return true; const c = cargo(u.cargo); return !c || !Array.isArray(c.abas) || c.abas.includes(k); }
+const abasVisiveis = () => NAV.map(x => x[0]).filter(pode);
 const nomeU = id => (usuario(id) || {}).nome || 'Alguém';
 const primeiro = id => nomeU(id).split(' ')[0];
 const avatar = (id, cls = '') => { const u = usuario(id); return `<span class="av ${u && u.admin ? 'b' : ''} ${cls}" title="${esc(u ? u.nome : '')}">${esc(iniciais(u ? u.nome : '?'))}</span>`; };
@@ -298,9 +314,9 @@ function alertas(asOf = todayStr()) {
   for (const o of obrasOrd()) {
     const n = ndDe(o.id, comp);
     if (n && foiEnviada(n)) continue;
-    const D = prazoData(comp), dif = diasEntre(asOf, D);
-    if (dif < 0) out.push({ sev: 'red', o: 0, txt: `${obraNome(o)}: ND de ${MESES[+comp.slice(5) - 1]} não enviada`, sub: `Prazo venceu dia ${dm(D)}, há ${plural(-dif, 'dia')}`, act: n ? 'abrirND' : 'abrirObra', id: n ? n.id : o.id });
-    else if (dif <= c.avisoDias) out.push({ sev: 'am', o: 1, txt: `${obraNome(o)}: ND de ${MESES[+comp.slice(5) - 1]} ${n ? 'ainda não enviada' : 'ainda não criada'}`, sub: dif === 0 ? `Prazo é hoje (${dm(D)})` : `Prazo ${dm(D)}, faltam ${plural(dif, 'dia')}`, act: n ? 'abrirND' : 'abrirObra', id: n ? n.id : o.id });
+    const D = prazoData(comp), dif = difUteis(asOf, D);
+    if (dif < 0) out.push({ sev: 'red', o: 0, txt: `${obraNome(o)}: ND de ${MESES[+comp.slice(5) - 1]} não enviada`, sub: `Prazo venceu dia ${dm(D)}, há ${nUteis(-dif)}`, act: n ? 'abrirND' : 'abrirObra', id: n ? n.id : o.id });
+    else if (dif <= c.avisoDias) out.push({ sev: 'am', o: 1, txt: `${obraNome(o)}: ND de ${MESES[+comp.slice(5) - 1]} ${n ? 'ainda não enviada' : 'ainda não criada'}`, sub: dif === 0 ? `Prazo é hoje (${dm(D)})` : `Prazo ${dm(D)}, faltam ${nUteis(dif)}`, act: n ? 'abrirND' : 'abrirObra', id: n ? n.id : o.id });
   }
   for (const n of S.nds) {
     if (n.comp >= comp || foiEnviada(n)) continue;
@@ -651,6 +667,8 @@ function render() {
   ui.comp ||= compPadrao();
   desenharNav();
   let html, crumb;
+  if (ui.view && !pode({ nd: 'nds', obra: 'obras', busca: 'busca' }[ui.view.t])) ui.view = null;
+  if (NAV.some(x => x[0] === ui.tab) && !pode(ui.tab)) ui.tab = abasVisiveis()[0] || 'ajustes';
   const v = ui.view;
   if (v && v.t === 'nd' && nd(v.id)) { const n = nd(v.id); html = vND(n); crumb = `<button data-act="tab" data-id="nds">NDs emitidas</button> / <b>${esc(ndTitulo(n))}</b>`; }
   else if (v && v.t === 'obra' && obra(v.id)) { const o = obra(v.id); html = vObra(o); crumb = `<button data-act="tab" data-id="obras">Obras</button> / <b>${esc(obraNome(o))}</b>`; }
@@ -671,15 +689,18 @@ function desenharNav() {
   const nAbertas = S.nds.filter(n => !concluida(n)).length, np = souAdm() ? pendentes().length : 0;
   const ct = { nds: nAbertas, recebidas: nr, tarefas: nt };
   const link = (id, nome, ic, extra = '') => `<a data-act="tab" data-id="${id}" class="${ativo === id ? 'on' : ''}">${ico(ic)}${nome}${extra}</a>`;
-  $('#nav').innerHTML = NAV.map(([id, nome, ic]) => link(id, nome, ic, ct[id] ? `<span class="ct ${id === 'tarefas' ? 'al' : ''}">${ct[id]}</span>` : '')).join('')
+  document.body.classList.toggle('sem-busca', !pode('busca'));
+  $('#nav').innerHTML = NAV.filter(([id]) => pode(id)).map(([id, nome, ic]) => link(id, nome, ic, ct[id] ? `<span class="ct ${id === 'tarefas' ? 'al' : ''}">${ct[id]}</span>` : '')).join('')
     + `<div class="sec">${souAdm() ? 'Administração' : 'Conta'}</div>`
     + (souAdm() ? link('usuarios', 'Usuários e cargos', 'users', np ? `<span class="ct al">${np}</span>` : '') : '')
     + link('ajustes', 'Ajustes', 'cog');
   const u = eu(), c = cargo(u.cargo);
   $('#meBox').innerHTML = `${avatar(u.id)}<div style="min-width:0;flex:1"><div class="n">${esc(u.nome)}</div><div class="c">${esc(c ? c.nome : '')}</div></div><button class="btn ghost sm" data-act="sair" title="Sair">${ico('out')}</button>`;
   const bnItem = (id, nome, ic, n) => `<a data-act="tab" data-id="${id}" class="${ativo === id ? 'on' : ''}">${ico(ic)}${nome}${n ? `<span class="ct">${n}</span>` : ''}</a>`;
-  const outros = !['painel', 'nds', 'recebidas', 'tarefas'].includes(ativo) && ativo;
-  $('#bn').innerHTML = bnItem('painel', 'Painel', 'home') + bnItem('nds', 'NDs', 'doc') + bnItem('recebidas', 'Recebidas', 'in') + bnItem('tarefas', 'Tarefas', 'check', nt)
+  const base = [['painel', 'Painel', 'home'], ['nds', 'NDs', 'doc'], ['recebidas', 'Recebidas', 'in'], ['tarefas', 'Tarefas', 'check', nt]].filter(([id]) => pode(id));
+  const bnl = base.length ? base : [['status', 'Status', 'grid']].filter(([id]) => pode(id));
+  const outros = !bnl.some(x => x[0] === ativo) && ativo;
+  $('#bn').innerHTML = bnl.map(([id, nome, ic, n]) => bnItem(id, nome, ic, n)).join('')
     + `<a data-act="maisMenu" class="${outros ? 'on' : ''}">${ico('more')}Mais${np ? `<span class="ct">${np}</span>` : ''}</a>`;
 }
 
@@ -732,10 +753,10 @@ function vPainel() {
   const env = lista.filter(x => x.n && foiEnviada(x.n)).length, fim = lista.filter(x => x.n && concluida(x.n)).length;
   const corr = lista.filter(x => x.n && papel(x.n.etapa) === 'correcao');
   const semR = lista.filter(x => x.n && semResposta(x.n));
-  const D = prazoData(comp), dif = diasEntre(todayStr(), D);
+  const D = prazoData(comp), dif = difUteis(todayStr(), D);
   const prazoV = env === lista.length ? `<div class="v">OK</div><div class="h">Todas enviadas</div>`
-    : dif < 0 ? `<div class="v num late">${-dif} <small>dias</small></div><div class="h late">Venceu ${dm(D)}</div>`
-    : `<div class="v num">${dif} <small>${dif === 1 ? 'dia' : 'dias'}</small></div><div class="h">${dif === 0 ? 'É hoje' : `${SEMANA[dow(D)]}, ${dmy(D)}`}</div>`;
+    : dif < 0 ? `<div class="v num late">${-dif} <small>${-dif === 1 ? 'dia útil' : 'dias úteis'}</small></div><div class="h late">Venceu ${dm(D)}</div>`
+    : `<div class="v num">${dif} <small>${dif === 1 ? 'dia útil' : 'dias úteis'}</small></div><div class="h">${dif === 0 ? 'É hoje' : `${SEMANA[dow(D)]}, ${dmy(D)}`}</div>`;
   const al = alertas(), prox = tarefasAbertas().sort(ordTar).slice(0, 6);
   let filtrada = lista;
   if (ui.filtro === 'pend') filtrada = lista.filter(x => !x.n || !concluida(x.n));
@@ -772,7 +793,7 @@ function barraCheck(n) {
 }
 function flagsND(n) {
   const f = [], sr = semResposta(n), at = docsAtrasados(n).length, rod = n.rodadas.filter(r => r.res === 'correcao').length;
-  if (!foiEnviada(n) && diasEntre(todayStr(), prazoData(n.comp)) < 0) f.push(['bad', 'Prazo vencido']);
+  if (!foiEnviada(n) && difUteis(todayStr(), prazoData(n.comp)) < 0) f.push(['bad', 'Prazo vencido']);
   if (sr) f.push(['bad', `Sem resposta · ${plural(sr, 'dia útil', 'dias úteis')}`]);
   if (papel(n.etapa) === 'correcao' && rod) f.push(['', `${rod}ª rodada`]);
   if (at) f.push(['', plural(at, 'documento atrasado', 'documentos atrasados')]);
@@ -840,9 +861,9 @@ function vND(n) {
     return `<button class="st ${cls}" data-act="irEtapa" data-id="${n.id}|${e.id}" title="Mover para esta etapa">${esc(e.nome)}<small>${h && i <= iA ? dm(h.em) + extra : '&nbsp;'}</small></button>`;
   }).join('');
   const prox = proximas(n), tot = n.itens.length, ok = n.itens.filter(i => i.st === 'lan' || i.st === 'na').length;
-  const D = prazoData(n.comp), sr = semResposta(n), env = foiEnviada(n), dif = diasEntre(todayStr(), D);
+  const D = prazoData(n.comp), sr = semResposta(n), env = foiEnviada(n), dif = difUteis(todayStr(), D);
   const nNotas = n.notas.length, t = ui.ndTab;
-  const situacao = env ? `Enviada à consorciada ${dm(dataEnvio(n) || '')}` : `<span class="${dif < 0 ? 'late' : ''}">Prazo de envio ${dm(D)}${dif < 0 ? `, vencido há ${plural(-dif, 'dia')}` : dif <= 7 ? `, faltam ${plural(dif, 'dia')}` : ''}</span>`;
+  const situacao = env ? `Enviada à consorciada ${dm(dataEnvio(n) || '')}` : `<span class="${dif < 0 ? 'late' : ''}">Prazo de envio ${dm(D)}${dif < 0 ? `, vencido há ${nUteis(-dif)}` : dif <= 7 ? `, faltam ${nUteis(dif)}` : ''}</span>`;
   let corpo;
   if (t === 'envios') corpo = `<div class="card"><div class="ch"><h2>Envios à consorciada</h2><span class="c">${plural(n.rodadas.length, 'rodada')}</span></div>
       ${n.rodadas.length ? n.rodadas.map((r, i) => rowRodada(n, r, i)).join('') : `<div class="empty">Os envios aparecem aqui quando a ND passa para "${esc((ord.find(e => e.papel === 'resposta') || {}).nome || 'enviada')}".</div>`}</div>`;
@@ -1109,11 +1130,15 @@ function vUsuarios() {
   let corpo = '';
   if (ui.admTab === 'cargos') {
     const cs = cargos();
-    corpo = `<div class="card"><div class="ch"><h2>Avisos por cargo</h2><span class="c">quem recebe cada notificação no celular</span></div>
+    const vê = (c, k) => !Array.isArray(c.abas) || c.abas.includes(k);
+    corpo = `<div class="card" style="margin-bottom:16px"><div class="ch"><h2>O que cada cargo vê</h2><span class="c">abas e funções do app</span></div>
+      <div class="tw"><table class="mx"><thead><tr><th>Parte do app</th>${cs.map(c => `<th><button data-act="editCargo" data-id="${c.id}" title="Renomear ou excluir" style="color:var(--ink2);font-weight:500">${esc(c.nome)}</button></th>`).join('')}</tr></thead>
+      <tbody>${PERMS.map(([k, t, sub]) => `<tr><td>${t}${sub ? `<small class="muted" style="display:block">${sub}</small>` : ''}</td>${cs.map(c => c.id === 'adm' ? `<td><input type="checkbox" class="tg" checked disabled title="O administrador vê tudo"></td>` : `<td><input type="checkbox" class="tg" data-aba="${c.id}|${k}" ${vê(c, k) ? 'checked' : ''}></td>`).join('')}</tr>`).join('')}</tbody></table></div></div>
+      <div class="card"><div class="ch"><h2>Avisos por cargo</h2><span class="c">quem recebe cada notificação no celular</span></div>
       <div class="tw"><table class="mx"><thead><tr><th>Aviso</th>${cs.map(c => `<th><button data-act="editCargo" data-id="${c.id}" title="Renomear ou excluir" style="color:var(--ink2);font-weight:500">${esc(c.nome)}</button></th>`).join('')}</tr></thead>
       <tbody>${AVISOS.map(([k, t]) => `<tr><td>${t}</td>${cs.map(c => `<td><input type="checkbox" class="tg" data-aviso="${c.id}|${k}" ${c.avisos && c.avisos[k] ? 'checked' : ''}></td>`).join('')}</tr>`).join('')}
       <tr><td class="muted">Pessoas no cargo</td>${cs.map(c => `<td class="muted num">${ativos().filter(u => u.cargo === c.id).length}</td>`).join('')}</tr></tbody></table></div></div>
-      <p class="muted" style="margin-top:10px;font-size:12.5px">Cada pessoa ativa os avisos no próprio celular, em Ajustes. Os horários dos resumos ficam em Ajustes › Prazos e avisos.</p>`;
+      <p class="muted" style="margin-top:10px;font-size:12.5px">Quem é administrador vê tudo, qualquer que seja o cargo. Cada pessoa ativa os avisos no próprio celular, em Ajustes. Os horários dos resumos ficam em Ajustes › Prazos e avisos.</p>`;
   } else if (ui.admTab === 'ativ') {
     const l = [...S.log].sort((a, b) => b.em.localeCompare(a.em)).slice(0, 300);
     corpo = `<div class="card"><div class="ch"><h2>Atividade recente</h2><span class="c">últimos ${l.length} registros</span></div>
@@ -1153,13 +1178,13 @@ function vAjustes() {
   const recebe = cg ? AVISOS.filter(([k]) => cg.avisos && cg.avisos[k]).map(([, t]) => t.replace(/^\S+/, w => w === 'ND' ? w : w.toLowerCase())) : [];
   return `<div class="ph"><div><h1>Ajustes</h1><p>Valem para toda a equipe, exceto as notificações, que são de cada aparelho.</p></div></div>
   <div class="grid2 eq">
-    <div class="stack">
+    ${pode('equipe') ? `    <div class="stack">
       <div class="card"><div class="ch"><h2>Etapas da ND</h2><div class="sp"></div><button class="btn sm" data-act="novaEtapa">${ico('plus')}Etapa</button></div>
         <div class="rows">${ord.map((e, i) => `<div class="r"><span style="cursor:pointer" data-act="editEtapa" data-id="${e.id}">${i + 1}. ${esc(e.nome)}<small>${PAPEIS.find(p => p.id === (e.papel || '')).nome}</small></span>
           <button class="mv" data-act="etMv" data-id="${e.id}|-1" ${i === 0 ? 'disabled' : ''} aria-label="Subir">↑</button><button class="mv" data-act="etMv" data-id="${e.id}|1" ${i === ord.length - 1 ? 'disabled' : ''} aria-label="Descer">↓</button></div>`).join('')}</div></div>
       <div class="card"><div class="ch"><h2>Prazos e avisos</h2></div><div class="rows">
         <div class="r"><span>Enviar à consorciada até o dia</span>${num('prazoDia', 1, 28)}</div>
-        <div class="r"><span>Avisar quantos dias antes do prazo</span>${num('avisoDias', 0, 20)}</div>
+        <div class="r"><span>Avisar quantos dias úteis antes do prazo</span>${num('avisoDias', 0, 20)}</div>
         <div class="r"><span>Consorciada sem resposta após<small>dias úteis</small></span>${num('respDias', 1, 30)}</div>
         <div class="r"><span>Documento não recebido após<small>dias úteis</small></span>${num('docDias', 1, 30)}</div>
         <div class="r"><span>ND recebida parada após<small>dias úteis</small></span>${num('recDias', 1, 30)}</div>
@@ -1174,6 +1199,7 @@ function vAjustes() {
       </div></div>
       <p class="muted" style="font-size:12.5px">Já considera os feriados nacionais, o estadual de 9 de julho e os municipais de Santo André (8 de abril, Paixão de Cristo e Corpus Christi).</p>
     </div>
+` : ''}
     <div class="stack">
       <div class="card"><div class="ch"><h2>Notificações neste aparelho</h2></div><div class="cb">
         ${estado ? `<div class="note">${estado}</div>` : ''}
@@ -1184,10 +1210,10 @@ function vAjustes() {
       <div class="card"><div class="ch"><h2>Sincronização</h2></div><div class="rows">
         <div class="r"><span>${SY && SY.erro ? `<span class="late">${esc(SY.erro)}</span>` : 'Conectado'}<small>${SY && SY.ult ? `última vez ${dmh(SY.ult)}` : 'ainda não sincronizou'}</small></span><button class="btn sm" data-act="syncAgora">Sincronizar</button></div>
       </div></div>
-      <div class="card"><div class="ch"><h2>Relatórios e backup</h2></div><div class="rows">
+      ${pode('dados') ? `      <div class="card"><div class="ch"><h2>Relatórios e backup</h2></div><div class="rows">
         <div class="r"><span>Planilha Excel<small>NDs emitidas, recebidas e tarefas</small></span><button class="btn sm" data-act="exportarXlsx">Exportar</button></div>
         <div class="r"><span>Backup em arquivo<small>${S.ultimoBackup ? `último neste aparelho em ${dmy(S.ultimoBackup)}` : 'cópia completa em JSON'}</small></span><button class="btn sm" data-act="exportar">Exportar</button></div>
-      </div></div>
+      </div></div>` : ''}
       <div class="card"><div class="ch"><h2>Sua conta</h2></div><div class="rows">
         <div class="r"><span style="display:flex;align-items:center;gap:10px">${avatar(u.id)}<span>${esc(u.nome)}<small>${esc(u.login)} · ${esc(cg ? cg.nome : '')}</small></span></span><button class="btn sm" data-act="sair">${ico('out')}Sair</button></div>
       </div></div>
@@ -1227,7 +1253,7 @@ function menuMais() {
   const it = (act, id, ic, t, x = '') => `<div class="r" data-act="${act}" data-id="${id}" style="cursor:pointer">${ico(ic)}<span>${t}</span>${x}</div>`;
   const np = souAdm() ? pendentes().length : 0;
   openSheet(`${cab('Mais')}<div class="lst">
-    ${it('tab', 'status', 'grid', 'Status')}${it('tab', 'obras', 'build', 'Obras')}${it('tab', 'ind', 'chart', 'Indicadores')}${it('abrirBusca', '', 'search', 'Buscar')}
+    ${[['status', 'grid', 'Status'], ['obras', 'build', 'Obras'], ['ind', 'chart', 'Indicadores']].filter(([k]) => pode(k)).map(([k, ic, t]) => it('tab', k, ic, t)).join('')}${pode('busca') ? it('abrirBusca', '', 'search', 'Buscar') : ''}
     ${souAdm() ? it('tab', 'usuarios', 'users', 'Usuários e cargos', np ? `<span class="pill warn"><i></i>${np}</span>` : '') : ''}${it('tab', 'ajustes', 'cog', 'Ajustes')}
   </div><div class="actions"><button class="btn" data-act="sair">${ico('out')}Sair</button></div>`);
 }
@@ -1639,7 +1665,7 @@ function filaPlana() {
     const D = prazoData(comp), falta = obrasOrd().filter(o => { const n = ndDe(o.id, comp); return !n || !foiEnviada(n); });
     if (!falta.length) continue;
     const lista = falta.map(o => o.num).join(', ');
-    if (c.avisoDias > 0) add('prazo', `p-${comp}-a`, addD(D, -c.avisoDias), c.alertaHora, { title: `Prazo das NDs: dia ${dm(D)}`, body: `Faltam ${plural(c.avisoDias, 'dia')}. Ainda não enviadas: obras ${lista}.`, tag: 'prazo', url: './' });
+    if (c.avisoDias > 0) add('prazo', `p-${comp}-a`, subUteis(D, c.avisoDias), c.alertaHora, { title: `Prazo das NDs: dia ${dm(D)}`, body: `Faltam ${nUteis(c.avisoDias)}. Ainda não enviadas: obras ${lista}.`, tag: 'prazo', url: './' });
     add('prazo', `p-${comp}-d`, D, c.alertaHora, { title: 'Prazo das NDs é hoje', body: `Ainda não enviadas: obras ${lista}.`, tag: 'prazo', url: './' });
   }
   for (const n of S.nds) {
@@ -1659,6 +1685,18 @@ function filaPlana() {
     const p = recParada(r); if (!p) continue;
     const o = obra(r.obra), txt = { analise: 'em análise', revisao: 'aguardando a revisão da consorciada', aprovada: 'aprovada e ainda não enviada ao financeiro' }[r.st];
     add('rec', `rc-${r.id}-${r.st}-${p.desde}`, p.lim, c.alertaHora, { title: `${obraNome(o)} · ND recebida${r.num ? ' ' + r.num : ''}`, body: `Está ${txt} há ${plural(c.recDias, 'dia útil', 'dias úteis')}.`, tag: 'rec-' + r.id, url: `./?rec=${r.id}` });
+  }
+  const apv = new Map();
+  for (const a of S.anexos) if (a.aviso && a.aviso >= agora - 60e3) { const p = apv.get(a.ref); if (!p || a.aviso > p.at) apv.set(a.ref, { at: a.aviso, troca: !!a.troca }); }
+  for (const [pre, l] of [['nd:', S.nds], ['rec:', S.recs], ['g:', S.grade]]) for (const x of l)
+    if (x.aprovAviso && x.aprovAviso >= agora - 60e3) { const p = apv.get(pre + x.id); if (!p || x.aprovAviso > p.at) apv.set(pre + x.id, { at: x.aprovAviso, troca: false }); }
+  for (const [ref, { at, troca }] of apv) {
+    const al = alvoDoRef(ref), o = al && obra(al.oid); if (!o || stRef(ref, al.x) !== 'aprov' || !anexosDe(ref).length) continue;
+    const x = al.x, num = x.num || '';
+    out.push({ tipo: 'aprov', k: `ap-${ref}-${at}`, at, msg: {
+      title: `${troca ? 'ND aprovada corrigida' : 'Nova ND aprovada'} · ${obraNome(o)}`,
+      body: `Empresa: ${empNome(o, al.emp)} · ${num ? 'ND ' + num + ' · ' : ''}competência ${mesCurto(al.comp)}${x.valor != null ? ' · ' + brl(x.valor) : ''}. PDF na Status.`,
+      tag: 'aprov-' + ref, url: ref.startsWith('nd:') ? `./?nd=${ref.slice(3)}` : ref.startsWith('rec:') ? `./?rec=${ref.slice(4)}` : './' } });
   }
   for (const { t, n, it } of tarefasAbertas()) if (t.data)
     add('tarefa', `t-${t.id}-${t.data}-${t.hora || ''}`, t.data, t.hora || c.alertaHora, { title: t.txt.length > 70 ? t.txt.slice(0, 68) + '…' : t.txt, body: `Tarefa${t.hora ? ' às ' + t.hora : ' para hoje'} · ${ndTitulo(n)}${it ? ' · ' + it.nome : ''}`, tag: 'tar-' + t.id, url: `./?nd=${n.id}` });
@@ -1730,12 +1768,12 @@ function gerarXlsx(abas) {
   const rels = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>`;
   const wb = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets>${abas.map((a, i) => `<sheet name="${xesc(a.nome)}" sheetId="${i + 1}" r:id="rId${i + 1}"/>`).join('')}</sheets></workbook>`;
   const wbr = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${abas.map((a, i) => `<Relationship Id="rId${i + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet${i + 1}.xml"/>`).join('')}<Relationship Id="rId${abas.length + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>`;
-  const st = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><numFmts count="1"><numFmt numFmtId="164" formatCode="dd/mm/yyyy"/></numFmts><fonts count="2"><font><sz val="11"/><name val="Calibri"/></font><font><b/><sz val="11"/><color rgb="FFFFFFFF"/><name val="Calibri"/></font></fonts><fills count="3"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FFE3262B"/><bgColor indexed="64"/></patternFill></fill></fills><borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="3"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/><xf numFmtId="164" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/><xf numFmtId="0" fontId="1" fillId="2" borderId="0" xfId="0" applyFont="1" applyFill="1"/></cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>`;
+  const st = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><numFmts count="1"><numFmt numFmtId="164" formatCode="dd/mm/yyyy"/></numFmts><fonts count="4"><font><sz val="11"/><name val="Calibri"/></font><font><b/><sz val="11"/><color rgb="FFFFFFFF"/><name val="Calibri"/></font><font><b/><sz val="11"/><name val="Calibri"/></font><font><i/><sz val="10"/><color rgb="FF6B6E76"/><name val="Calibri"/></font></fonts><fills count="7"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FFE3262B"/><bgColor indexed="64"/></patternFill></fill><fill><patternFill patternType="solid"><fgColor rgb="FFDCE6F7"/><bgColor indexed="64"/></patternFill></fill><fill><patternFill patternType="solid"><fgColor rgb="FFDDF1E4"/><bgColor indexed="64"/></patternFill></fill><fill><patternFill patternType="solid"><fgColor rgb="FFFDE7CC"/><bgColor indexed="64"/></patternFill></fill><fill><patternFill patternType="solid"><fgColor rgb="FFF9D3D3"/><bgColor indexed="64"/></patternFill></fill></fills><borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="15"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/><xf numFmtId="164" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/><xf numFmtId="0" fontId="1" fillId="2" borderId="0" xfId="0" applyFont="1" applyFill="1"/><xf numFmtId="4" fontId="0" fillId="3" borderId="0" xfId="0" applyNumberFormat="1" applyFill="1"/><xf numFmtId="4" fontId="0" fillId="4" borderId="0" xfId="0" applyNumberFormat="1" applyFill="1"/><xf numFmtId="4" fontId="0" fillId="5" borderId="0" xfId="0" applyNumberFormat="1" applyFill="1"/><xf numFmtId="4" fontId="0" fillId="6" borderId="0" xfId="0" applyNumberFormat="1" applyFill="1"/><xf numFmtId="4" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/><xf numFmtId="0" fontId="2" fillId="0" borderId="0" xfId="0" applyFont="1"/><xf numFmtId="0" fontId="0" fillId="3" borderId="0" xfId="0" applyFill="1"/><xf numFmtId="0" fontId="0" fillId="4" borderId="0" xfId="0" applyFill="1"/><xf numFmtId="0" fontId="0" fillId="5" borderId="0" xfId="0" applyFill="1"/><xf numFmtId="0" fontId="0" fillId="6" borderId="0" xfId="0" applyFill="1"/><xf numFmtId="4" fontId="2" fillId="0" borderId="0" xfId="0" applyNumberFormat="1" applyFont="1"/><xf numFmtId="0" fontId="3" fillId="0" borderId="0" xfId="0" applyFont="1"/></cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>`;
   return zipar([
     { nome: '[Content_Types].xml', dados: enc.encode(ct) }, { nome: '_rels/.rels', dados: enc.encode(rels) },
     { nome: 'xl/workbook.xml', dados: enc.encode(wb) }, { nome: 'xl/_rels/workbook.xml.rels', dados: enc.encode(wbr) },
     { nome: 'xl/styles.xml', dados: enc.encode(st) },
-    ...abas.map((a, i) => ({ nome: `xl/worksheets/sheet${i + 1}.xml`, dados: enc.encode(planilha(a.cab, a.linhas, a.larg)) })),
+    ...abas.map((a, i) => ({ nome: `xl/worksheets/sheet${i + 1}.xml`, dados: enc.encode(a.xml || planilha(a.cab, a.linhas, a.larg)) })),
   ]);
 }
 const dt = ts => ts ? { d: ts.slice(0, 10) } : '';
@@ -1833,6 +1871,14 @@ function lerValor(s) {
   if (s.includes(',')) s = s.replace(/\./g, '').replace(',', '.');
   const v = Number(s); return isFinite(v) ? Math.round(v * 100) / 100 : NaN;
 }
+const PRECISOES = [['exato', 'Exato'], ['inteiro', 'Sem centavos'], ['resumido', 'Resumido']];
+let PREC = (() => { try { return localStorage.getItem('nds2.stPrec') || 'exato'; } catch (e) { return 'exato'; } })();
+function valorCel(v) {
+  if (v == null || isNaN(v)) return '';
+  if (PREC === 'resumido') return compacto(v);
+  if (PREC === 'inteiro') return Math.round(v).toLocaleString('pt-BR');
+  return Number(v).toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+}
 const valorTxt = v => v == null ? '' : Number(v).toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const pagaTxt = p => p === true ? 'Paga' : p ? `Paga em ${dmy(p)}` : '';
 
@@ -1870,58 +1916,223 @@ function celula(oid, emp, comp) {
   return { tipo: 'vazio', st: null, valor: null, ref: null };
 }
 const linhasStatus = () => obrasOrd().map(o => ({ o, emps: ['v', ...empresas(o).map(e => e.id)] }));
+/* ---------- filtros da aba Status ---------- */
+const FILTRO_ST = [['aguard', 'Aguardando envio'], ['env', 'Enviada'], ['aprov', 'Aprovada, não paga'], ['paga', 'Paga']];
+function limitesComp() {
+  let min = compPadrao(), max = compPadrao();
+  for (const x of [...S.nds, ...S.recs, ...S.grade]) if (x.comp) { if (x.comp < min) min = x.comp; if (x.comp > max) max = x.comp; }
+  return { min, max };
+}
+function periodoStatus() {
+  let de = ui.stDe || addM(compPadrao(), -11), ate = ui.stAte || compPadrao();
+  if (de > ate) [de, ate] = [ate, de];
+  return { de, ate };
+}
+function mesesStatus() {
+  const { de, ate } = periodoStatus(), out = [];
+  for (let m = de, g = 0; m <= ate && g < 240; m = addM(m, 1), g++) out.push(m);
+  return out;
+}
+const stSel = () => ui.stSts || [];
+const passaSt = st => !!st && (!stSel().length || stSel().includes(st));
+const linhasFiltradas = () => linhasStatus().filter(({ o }) => !ui.stObra || o.id === ui.stObra);
 function somaStatus() {
-  const t = { receber: 0, nReceber: 0, pagar: 0, nPagar: 0, env: 0, aguard: 0 };
-  const vistos = new Set();
-  const conta = (emp, c) => {
-    if (!c.st) return;
+  const t = { receber: 0, nReceber: 0, pagar: 0, nPagar: 0, env: 0, aguard: 0, totV: 0, nTotV: 0, totC: 0, nTotC: 0 };
+  for (const { o, emps } of linhasFiltradas()) for (const emp of emps) for (const comp of mesesStatus()) {
+    const c = celula(o.id, emp, comp);
+    if (!passaSt(c.st)) continue;
+    if (c.valor != null) { if (emp === 'v') { t.totV += c.valor; t.nTotV++; } else { t.totC += c.valor; t.nTotC++; } }
     if (c.st === 'aprov') { if (emp === 'v') { t.receber += c.valor || 0; t.nReceber++; } else { t.pagar += c.valor || 0; t.nPagar++; } }
     if (c.st === 'env') t.env++;
     if (c.st === 'aguard') t.aguard++;
-  };
-  for (const { o, emps } of linhasStatus()) {
-    const comps = new Set([compPadrao()]);
-    for (const n of S.nds) if (n.obra === o.id) comps.add(n.comp);
-    for (const r of S.recs) if (r.obra === o.id) comps.add(r.comp);
-    for (const g of S.grade) if (g.obra === o.id) comps.add(g.comp);
-    for (const emp of emps) for (const comp of comps) { const k = o.id + emp + comp; if (vistos.has(k)) continue; vistos.add(k); conta(emp, celula(o.id, emp, comp)); }
   }
   return t;
-}
-function mesesStatus() {
-  if (ui.stAno) return Array.from({ length: 12 }, (_, i) => `${ui.stAno}-${pad(i + 1)}`);
-  const fim = compPadrao(); return Array.from({ length: 12 }, (_, i) => addM(fim, i - 11));
 }
 function anosStatus() {
   const a = new Set([+compPadrao().slice(0, 4)]);
   for (const x of [...S.nds, ...S.recs, ...S.grade]) if (x.comp) a.add(+x.comp.slice(0, 4));
   return [...a].sort((x, y) => y - x);
 }
+function presetAtivo() {
+  const { de, ate } = periodoStatus(), lim = limitesComp(), ano = compPadrao().slice(0, 4);
+  if (de === addM(compPadrao(), -11) && ate === compPadrao()) return '12';
+  if (de === lim.min && ate === lim.max) return 'tudo';
+  if (de === ano + '-01' && ate === ano + '-12') return 'ano';
+  return '';
+}
+function anosFaixa() {
+  const l = limitesComp(), a0 = Math.min(+l.min.slice(0, 4), +compPadrao().slice(0, 4) - 1), a1 = Math.max(+l.max.slice(0, 4), +compPadrao().slice(0, 4) + 1), out = [];
+  for (let a = a0; a <= a1; a++) out.push(a);
+  return out;
+}
+const modoPer = () => ui.stModo || 'mes';
+function campoPeriodo(de, ate) {
+  const anos = anosFaixa();
+  const selAno = (sel, v) => `<select data-sel="${sel}" aria-label="Ano">${anos.map(a => `<option value="${a}" ${+v === a ? 'selected' : ''}>${a}</option>`).join('')}</select>`;
+  const selMes = (sel, v) => `<select data-sel="${sel}" aria-label="Mês">${MES_CURTO.map((m, i) => `<option value="${String(i + 1).padStart(2, '0')}" ${+v === i + 1 ? 'selected' : ''}>${m}</option>`).join('')}</select>`;
+  if (modoPer() === 'ano') return `<div class="per"><span>de</span>${selAno('stAnoDe', de.slice(0, 4))}<span>até</span>${selAno('stAnoAte', ate.slice(0, 4))}</div>`;
+  return `<div class="per"><span class="grp2">${selMes('stDeM', de.slice(5))}${selAno('stDeA', de.slice(0, 4))}</span><span>até</span><span class="grp2">${selMes('stAteM', ate.slice(5))}${selAno('stAteA', ate.slice(0, 4))}</span></div>`;
+}
+const filtrosAtivos = () => !!(ui.stObra || stSel().length || ui.stDe || ui.stAte);
+function descFiltros() {
+  const { de, ate } = periodoStatus(), p = [];
+  p.push(ui.stObra ? obraNome(obra(ui.stObra)) : 'Todas as obras');
+  p.push(`${mesCurto(de)} a ${mesCurto(ate)}`);
+  p.push(stSel().length ? stSel().map(k => ST_CEL[k].nome).join(', ') : 'Todas as situações');
+  return p.join(' · ');
+}
 function vStatus() {
-  ui.stAno ??= null;
-  const meses = mesesStatus(), t = somaStatus(), atual = compPadrao(), linhas = linhasStatus();
+  if (ui.stObra && !obra(ui.stObra)) ui.stObra = '';
+  const meses = mesesStatus(), t = somaStatus(), atual = compPadrao(), linhas = linhasFiltradas(), { de, ate } = periodoStatus(), pa = presetAtivo();
+  if (!linhasStatus().length) return `<div class="ph"><div><h1>Status</h1></div></div><div class="card"><div class="empty">Cadastre as obras para ver o status.</div></div>`;
   const legenda = ORD_CEL.map(k => `<span class="lg"><i class="sw ${k}"></i>${ST_CEL[k].nome}</span>`).join('');
-  const per = `<div class="seg"><button class="${!ui.stAno ? 'on' : ''}" data-act="stAno" data-id="">12 meses</button>${anosStatus().map(a => `<button class="${ui.stAno === a ? 'on' : ''}" data-act="stAno" data-id="${a}">${a}</button>`).join('')}</div>`;
-  if (!linhas.length) return `<div class="ph"><div><h1>Status</h1></div></div><div class="card"><div class="empty">Cadastre as obras para ver o status.</div></div>`;
+  const presets = [['12', 'Últimos 12 meses'], ['ano', 'Este ano'], ['tudo', 'Tudo']];
+  const filtros = `<div class="card stfil">
+    <div class="fg"><label for="stObraSel">Obra</label><select id="stObraSel" data-sel="stObra"><option value="">Todas as obras</option>${obrasOrd().map(o => `<option value="${o.id}" ${ui.stObra === o.id ? 'selected' : ''}>${esc(obraNome(o))}${o.consorcio ? ' · ' + esc(o.consorcio) : ''}</option>`).join('')}</select></div>
+    <div class="fg"><label>Período <span class="seg mini modo">${[['mes', 'Por mês'], ['ano', 'Por ano']].map(([k, tx]) => `<button class="${modoPer() === k ? 'on' : ''}" data-act="stModo" data-id="${k}">${tx}</button>`).join('')}</span></label>${campoPeriodo(de, ate)}
+      <div class="seg mini">${presets.map(([k, tx]) => `<button class="${pa === k ? 'on' : ''}" data-act="stPer" data-id="${k}">${tx}</button>`).join('')}</div></div>
+    <div class="fg"><label>Situação <span class="muted" style="font-weight:400">(pode marcar várias)</span></label><div class="chips">${FILTRO_ST.map(([k, tx]) => `<button class="chip stc ${k} ${stSel().includes(k) ? 'on' : ''}" data-act="stSt" data-id="${k}"><i class="sw ${k}"></i>${tx}</button>`).join('')}</div></div>
+    ${filtrosAtivos() ? `<button class="btn ghost sm limpar" data-act="stLimpar">${ico('x')}Limpar filtros</button>` : ''}
+  </div>`;
   const corpo = linhas.map(({ o, emps }) => {
-    const cab = `<tr class="grp"><th class="stk" scope="rowgroup"><button data-act="abrirObra" data-id="${o.id}"><b>${esc(obraNome(o))}</b><span>${esc(o.consorcio || '')}</span></button></th>${meses.map(m => `<td class="${m === atual ? 'cur' : ''}"></td>`).join('')}</tr>`;
-    return cab + emps.map(emp => `<tr><th class="stk emp" scope="row">${esc(empNome(o, emp))}</th>${meses.map(m => {
-      const c = celula(o.id, emp, m), na = c.ref ? anexosDe(c.ref).length : 0;
-      const tit = c.st ? `${empNome(o, emp)} · ${mesCurto(m)} · ${ST_CEL[c.st].nome}${c.valor != null ? ' · ' + brl(c.valor) : ''}${na ? ` · ${plural(na, 'arquivo')}` : ''}` : `${empNome(o, emp)} · ${mesCurto(m)}`;
-      return `<td class="${m === atual ? 'cur' : ''}"><button class="cel ${c.st || 'nada'}" data-act="cel" data-id="${o.id}|${emp}|${m}" title="${esc(tit)}">${c.st ? (c.valor != null ? compacto(c.valor) : ST_CEL[c.st].curto) : ''}${na ? `<i class="clip"></i>` : ''}</button></td>`;
-    }).join('')}</tr>`).join('');
+    const cab = `<tr class="grp"><th class="stk" scope="rowgroup"><button ${pode('obras') ? `data-act="abrirObra" data-id="${o.id}"` : 'style="cursor:default"'}><b>${esc(obraNome(o))}</b><span>${esc(o.consorcio || '')}</span></button></th>${meses.map(m => `<td class="${m === atual ? 'cur' : ''}"></td>`).join('')}<td class="tot"></td></tr>`;
+    return cab + emps.map(emp => {
+      let soma = 0, temValor = false;
+      const tds = meses.map(m => {
+        const c = celula(o.id, emp, m), ok = passaSt(c.st), na = c.ref ? anexosDe(c.ref).length : 0;
+        if (ok && c.valor != null) { soma += c.valor; temValor = true; }
+        const tit = c.st ? `${empNome(o, emp)} · ${mesCurto(m)} · ${ST_CEL[c.st].nome}${c.valor != null ? ' · ' + brl(c.valor) : ''}${na ? ` · ${plural(na, 'arquivo')}` : ''}` : `${empNome(o, emp)} · ${mesCurto(m)}`;
+        const cls = !c.st ? 'nada' : ok ? c.st : 'fora';
+        return `<td class="${m === atual ? 'cur' : ''}"><button class="cel ${cls}" data-act="cel" data-id="${o.id}|${emp}|${m}" title="${esc(tit)}">${ok ? (c.valor != null ? valorCel(c.valor) : ST_CEL[c.st].curto) : ''}${ok && na ? `<i class="clip"></i>` : ''}</button></td>`;
+      }).join('');
+      return `<tr><th class="stk emp" scope="row">${esc(empNome(o, emp))}</th>${tds}<td class="tot num">${temValor ? valorCel(soma) : ''}</td></tr>`;
+    }).join('');
   }).join('');
-  return `<div class="ph"><div><h1>Status</h1><p>Valor e situação de cada ND por mês. Atualiza sozinho com o andamento das NDs.</p></div><div class="sp"></div><div class="acts">${per}</div></div>
-  <div class="kpis k3">
+  return `<div class="ph"><div><h1>Status</h1><p>Valor e situação de cada ND por mês. Atualiza sozinho com o andamento das NDs.</p></div><div class="sp"></div>
+    <div class="acts"><select data-sel="stPrec" aria-label="Precisão dos valores" style="width:auto;height:32px">${PRECISOES.map(([k, tx]) => `<option value="${k}" ${PREC === k ? 'selected' : ''}>Valores: ${tx}</option>`).join('')}</select>
+    <button class="btn" data-act="stExcel">Exportar Excel</button></div></div>
+  ${filtros}
+  <div class="kpis">
+    <div class="kpi"><div class="l">Valor total das NDs</div><div class="v num">${brl(t.totV)}</div><div class="h">${plural(t.nTotV, 'ND', 'NDs')} da Versátil · consorciadas: ${brl(t.totC)}</div></div>
     <div class="kpi"><div class="l">A receber das consorciadas</div><div class="v num">${brl(t.receber)}</div><div class="h">${plural(t.nReceber, 'ND aprovada', 'NDs aprovadas')} da Versátil, não pagas</div></div>
     <div class="kpi"><div class="l">A pagar às consorciadas</div><div class="v num">${brl(t.pagar)}</div><div class="h">${plural(t.nPagar, 'ND aprovada', 'NDs aprovadas')} das consorciadas, não pagas</div></div>
     <div class="kpi"><div class="l">Em andamento</div><div class="v num">${t.env + t.aguard}</div><div class="h">${t.env} aguardando aprovação · ${t.aguard} aguardando envio</div></div>
   </div>
   <div class="card stcard">
-    <div class="ch"><div class="legenda">${legenda}</div></div>
-    <div class="tw stw"><table class="stt"><thead><tr><th class="stk"></th>${meses.map(m => `<th class="${m === atual ? 'cur' : ''}">${mesCurto(m)}</th>`).join('')}</tr></thead><tbody>${corpo}</tbody></table></div>
+    <div class="ch"><div class="legenda">${legenda}</div><div class="sp"></div><span class="c">${esc(descFiltros())}</span></div>
+    <div class="tw stw"><table class="stt p-${PREC}"><thead><tr><th class="stk"></th>${meses.map(m => `<th class="${m === atual ? 'cur' : ''}">${mesCurto(m)}</th>`).join('')}<th class="tot">Total</th></tr></thead><tbody>${corpo}</tbody></table></div>
   </div>
-  <p class="muted" style="font-size:12.5px;margin-top:10px">Clique numa célula para ver o valor, marcar como paga e anexar o PDF. A linha da Versátil vem das NDs emitidas, e as das consorciadas, das NDs recebidas.</p>`;
+  ${vPdfsStatus()}
+  <p class="muted" style="font-size:12.5px;margin-top:10px">Clique numa célula para ver o valor, marcar como paga, anexar ou baixar o PDF. A linha da Versátil vem das NDs emitidas, e as das consorciadas, das NDs recebidas. A coluna Total soma só o que passa pelos filtros.</p>`;
+}
+
+/* ---------- PDFs anexados (respeita os filtros) ---------- */
+function pdfsFiltrados() {
+  const out = [];
+  for (const { o, emps } of linhasFiltradas()) for (const emp of emps) for (const m of mesesStatus()) {
+    const c = celula(o.id, emp, m);
+    if (!c.ref || !passaSt(c.st)) continue;
+    for (const a of anexosDe(c.ref)) out.push({ a, o, emp, m });
+  }
+  return out.sort((x, y) => y.m.localeCompare(x.m) || obraNome(x.o).localeCompare(obraNome(y.o)) || (x.emp === 'v' ? -1 : y.emp === 'v' ? 1 : 0));
+}
+function vPdfsStatus() {
+  const l = pdfsFiltrados();
+  return `<div class="card" style="margin-top:16px"><div class="ch"><h3>PDFs anexados</h3><span class="c">${plural(l.length, 'arquivo')} nos filtros atuais</span><div class="sp"></div>
+    ${l.length > 1 ? `<button class="btn sm" data-act="baixTodos" ${BAIXANDO ? 'disabled' : ''}>${ico('download')}${BAIXANDO ? `Preparando ${BAIXANDO}…` : 'Baixar todos (.zip)'}</button>` : ''}</div>
+    ${l.length ? `<div class="tw"><table><thead><tr><th>Mês</th><th>Obra</th><th>Empresa</th><th>Arquivo</th><th></th></tr></thead><tbody>
+      ${l.map(({ a, o, emp, m }) => `<tr><td>${mesCurto(m)}</td><td>${esc(obraNome(o))}</td><td>${esc(empNome(o, emp))}</td><td class="hide-m">${esc(a.nome)} <span class="muted">· ${tamTxt(a.tam)}</span></td>
+        <td style="text-align:right;white-space:nowrap"><button class="btn sm ghost" data-act="abrirArq" data-id="${a.id}">Abrir</button> <button class="btn sm" data-act="baixArq" data-id="${a.id}">${ico('download')}Baixar</button></td></tr>`).join('')}
+    </tbody></table></div>` : `<div class="empty">Nenhum PDF anexado no período e nas obras filtrados.</div>`}</div>`;
+}
+let BAIXANDO = '';
+async function baixarTodosPdfs() {
+  const l = pdfsFiltrados(); if (!l.length || BAIXANDO) return;
+  const arqs = [], usados = new Set();
+  try {
+    for (let i = 0; i < l.length; i++) {
+      BAIXANDO = `${i + 1} de ${l.length}`; render();
+      const { a, o, emp, m } = l[i];
+      const dados = new Uint8Array(await (await baixarArquivo(a)).arrayBuffer());
+      let nome = `${obraNome(o)} - ${empNome(o, emp)} - ${mesCurto(m).replace('/', '-')} - ${a.nome}`.replace(/[\\/:*?"<>|]/g, '-');
+      if (!/\.pdf$/i.test(nome)) nome += '.pdf';
+      let n = nome, k = 2; while (usados.has(n)) n = nome.replace(/\.pdf$/i, ` (${k++}).pdf`); usados.add(n);
+      arqs.push({ nome: n, dados });
+    }
+    const { de, ate } = periodoStatus();
+    const blob = new Blob([zipar(arqs)], { type: 'application/zip' }), nome = `PDFs NDs ${ui.stObra ? obraNome(obra(ui.stObra)) + ' ' : ''}${de}${de !== ate ? ' a ' + ate : ''}.zip`;
+    BAIXANDO = ''; render();
+    const file = new File([blob], nome, { type: 'application/zip' });
+    if (ehIOS && navigator.canShare && navigator.canShare({ files: [file] })) { try { await navigator.share({ files: [file] }); } catch (e) {} return; }
+    baixar(blob, nome); toast(`${plural(arqs.length, 'PDF')} baixados`);
+  } catch (e) { BAIXANDO = ''; render(); toast('Não consegui baixar os arquivos'); }
+}
+
+/* ---------- Excel da aba Status (respeita os filtros) ---------- */
+function xlsxStatus() {
+  const meses = mesesStatus(), linhas = linhasFiltradas(), sNum = { paga: 3, aprov: 4, env: 5, aguard: 6 }, sTxt = { paga: 9, aprov: 10, env: 11, aguard: 12 };
+  const rows = [];
+  rows.push([{ t: 'Status das NDs · Versátil', s: 8 }]);
+  rows.push([{ t: 'Filtros: ' + descFiltros(), s: 14 }]);
+  rows.push([{ t: `Gerado em ${dmy(todayStr())} às ${nowStr().slice(11, 16)}`, s: 14 }]);
+  rows.push([]);
+  const cab = ['Obra', 'Empresa', ...meses.map(mesCurto), 'Total'].map(t => ({ t, s: 2 }));
+  rows.push(cab);
+  const lista = [];
+  const totMes = meses.map(() => 0);
+  for (const { o, emps } of linhas) for (const emp of emps) {
+    let soma = 0;
+    const r = [{ t: obraNome(o) + (o.consorcio ? ' · ' + o.consorcio : '') }, { t: empNome(o, emp) }];
+    meses.forEach((m, i) => {
+      const c = celula(o.id, emp, m);
+      if (!passaSt(c.st)) { r.push(null); return; }
+      if (c.valor != null) { r.push({ n: c.valor, s: sNum[c.st] }); soma += c.valor; totMes[i] += c.valor; }
+      else r.push({ t: ST_CEL[c.st].curto, s: sTxt[c.st] });
+      const x = c.obj || {};
+      lista.push([{ t: String(o.num) }, { t: o.consorcio || '' }, { t: empNome(o, emp) }, { t: mesCurto(m) }, { t: c.tipo === 'nd' || c.tipo === 'rec' ? (x.num ? String(x.num) : '') : '' },
+        { t: ST_CEL[c.st].nome, s: sTxt[c.st] }, c.valor != null ? { n: c.valor, s: 7 } : null, typeof x.paga === 'string' ? { d: x.paga } : null,
+        { t: c.tipo === 'nd' ? 'ND emitida (app)' : c.tipo === 'rec' ? 'ND recebida (app)' : c.tipo === 'grade' ? 'Registro manual / histórico' : 'Sem ND criada' },
+        { t: c.ref ? anexosDe(c.ref).map(a => a.nome).join(', ') : '' }]);
+    });
+    r.push(soma ? { n: Math.round(soma * 100) / 100, s: 13 } : null);
+    rows.push(r);
+  }
+  rows.push([{ t: 'Total do mês', s: 8 }, null, ...totMes.map(v => v ? { n: Math.round(v * 100) / 100, s: 13 } : null), { n: Math.round(totMes.reduce((a, b) => a + b, 0) * 100) / 100, s: 13 }]);
+  rows.push([]);
+  rows.push([{ t: 'Legenda', s: 8 }]);
+  for (const k of ORD_CEL) rows.push([{ t: ST_CEL[k].nome, s: sTxt[k] }]);
+  const t = somaStatus();
+  const res = [
+    [{ t: 'Resumo', s: 8 }], [{ t: 'Filtros' }, { t: descFiltros() }], [],
+    [{ t: 'Valor total das NDs da Versátil' }, { n: Math.round(t.totV * 100) / 100, s: 13 }], [{ t: 'Valor total das NDs das consorciadas' }, { n: Math.round(t.totC * 100) / 100, s: 13 }],
+    [{ t: 'A receber das consorciadas (aprovadas, não pagas)' }, { n: Math.round(t.receber * 100) / 100, s: 13 }], [{ t: 'A pagar às consorciadas (aprovadas, não pagas)' }, { n: Math.round(t.pagar * 100) / 100, s: 13 }],
+    [{ t: 'Aguardando aprovação' }, { n: t.env }], [{ t: 'Aguardando envio' }, { n: t.aguard }],
+  ];
+  const listaRows = [['Obra', 'Consórcio', 'Empresa', 'Competência', 'Nº ND', 'Situação', 'Valor (R$)', 'Paga em', 'Origem', 'Arquivos'].map(t => ({ t, s: 2 })), ...lista];
+  return gerarXlsx([
+    { nome: 'Status', xml: planilhaLivre(rows, [34, 18, ...meses.map(() => 14), 16], 5, 2) },
+    { nome: 'Lista', xml: planilhaLivre(listaRows, [8, 30, 18, 12, 8, 24, 16, 12, 26, 40], 1, 0) },
+    { nome: 'Resumo', xml: planilhaLivre(res, [48, 60], 0, 0) },
+  ]);
+}
+function planilhaLivre(rows, larg, freezeRow, freezeCol) {
+  const cel = (v, r, c) => {
+    if (!v) return '';
+    const ref = colL(c) + r, s = v.s != null ? ` s="${v.s}"` : '';
+    if (v.d) return `<c r="${ref}" s="1"><v>${serial(v.d)}</v></c>`;
+    if (v.n != null) return `<c r="${ref}"${v.s != null ? s : ' s="7"'}><v>${v.n}</v></c>`;
+    return `<c r="${ref}"${s} t="inlineStr"><is><t xml:space="preserve">${xesc(v.t)}</t></is></c>`;
+  };
+  const pane = freezeRow || freezeCol ? `<pane${freezeCol ? ` xSplit="${freezeCol}"` : ''}${freezeRow ? ` ySplit="${freezeRow}"` : ''} topLeftCell="${colL(freezeCol)}${freezeRow + 1}" activePane="${freezeRow && freezeCol ? 'bottomRight' : freezeRow ? 'bottomLeft' : 'topRight'}" state="frozen"/>` : '';
+  return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetViews><sheetView workbookViewId="0">${pane}</sheetView></sheetViews><cols>${larg.map((w, i) => `<col min="${i + 1}" max="${i + 1}" width="${w}" customWidth="1"/>`).join('')}</cols><sheetData>${rows.map((l, i) => `<row r="${i + 1}">${(l || []).map((v, c) => cel(v, i + 1, c)).join('')}</row>`).join('')}</sheetData></worksheet>`;
+}
+async function exportarStatus() {
+  const { de, ate } = periodoStatus();
+  const blob = xlsxStatus(), nome = `Status NDs ${ui.stObra ? obraNome(obra(ui.stObra)) + ' ' : ''}${de}${de !== ate ? ' a ' + ate : ''}.xlsx`;
+  const file = new File([blob], nome, { type: blob.type });
+  try { if (ehIOS && navigator.canShare && navigator.canShare({ files: [file] })) { await navigator.share({ files: [file] }); return; } }
+  catch (e) { if (e.name === 'AbortError') return; }
+  baixar(blob, nome); toast('Planilha gerada com os filtros atuais');
 }
 
 /* ---------- folha da célula ---------- */
@@ -1939,13 +2150,13 @@ function formCelula(oid, emp, comp) {
   let html = `${cab(tit)}<div style="margin:-6px 0 16px;display:flex;gap:8px;flex-wrap:wrap;align-items:center">${pill(c.st)}${c.tipo === 'nd' ? `<span class="muted" style="font-size:12.5px">ND ${esc(c.obj.num)} · ${esc(etNome(c.obj.etapa))}</span>` : c.tipo === 'rec' ? `<span class="muted" style="font-size:12.5px">${c.obj.num ? 'ND ' + esc(c.obj.num) + ' · ' : ''}${esc(REC_ST[c.obj.st].nome)}</span>` : c.tipo === 'grade' ? `<span class="muted" style="font-size:12.5px">Registro manual</span>` : ''}</div>`;
   if (c.tipo === 'nd' || c.tipo === 'rec') {
     html += camposValor(c.obj) + `<p class="hint">A situação segue o andamento da ND. Para mudar, ${c.tipo === 'nd' ? 'avance as etapas dentro dela' : 'registre o próximo passo na ND recebida'}.</p>
-      <div class="actions"><button class="btn" data-act="${c.tipo === 'nd' ? 'abrirND' : 'abrirRec'}" data-id="${c.obj.id}">Abrir ND</button><button class="btn pri" data-act="salvarCel">Salvar</button></div>`;
+      <div class="actions">${pode(c.tipo === 'nd' ? 'nds' : 'recebidas') ? `<button class="btn" data-act="${c.tipo === 'nd' ? 'abrirND' : 'abrirRec'}" data-id="${c.obj.id}">Abrir ND</button>` : ''}<button class="btn pri" data-act="salvarCel">Salvar</button></div>`;
   } else {
     const g = c.tipo === 'grade' ? c.obj : null, st = g ? g.st : (emp === 'v' ? 'aguard' : 'env');
     html += `<div class="field"><span class="flabel">Situação</span><div class="seg" id="ceSt">${ORD_CEL.map(k => `<button type="button" class="${st === k ? 'on' : ''}" data-act="ceSt" data-id="${k}">${ST_CEL[k].curto}</button>`).join('')}</div></div>
       ${camposValor(g)}
       <div class="actions"><button class="btn pri" data-act="salvarCel">Salvar</button></div>
-      ${!g ? `<p class="hint" style="margin-top:12px">${emp === 'v' ? 'Para acompanhar etapas e checklist,' : 'Para acompanhar análise e revisões,'} <button class="lk" data-act="${emp === 'v' ? 'celCriarND' : 'celCriarRec'}">${emp === 'v' ? 'crie a ND no app' : 'registre a ND recebida'}</button>. O registro manual serve para meses antigos.</p>` : `<div style="margin-top:8px"><button class="btn danger full" data-act="excluirCel">Apagar registro</button></div>`}`;
+      ${!g && pode(emp === 'v' ? 'nds' : 'recebidas') ? `<p class="hint" style="margin-top:12px">${emp === 'v' ? 'Para acompanhar etapas e checklist,' : 'Para acompanhar análise e revisões,'} <button class="lk" data-act="${emp === 'v' ? 'celCriarND' : 'celCriarRec'}">${emp === 'v' ? 'crie a ND no app' : 'registre a ND recebida'}</button>. O registro manual serve para meses antigos.</p>` : !g ? '' : `<div style="margin-top:8px"><button class="btn danger full" data-act="excluirCel">Apagar registro</button></div>`}`;
   }
   html += c.ref ? `<h4>Arquivos</h4>${blocoArquivos(c.ref)}` : `<p class="hint" style="margin-top:16px">Salve a situação para poder anexar o PDF.</p>`;
   openSheet(html);
@@ -1962,7 +2173,7 @@ let ENVIANDO = null;
 function blocoArquivos(ref) {
   const l = anexosDe(ref);
   return `<div class="arqs">${l.map(a => `<div class="arq"><span class="ai">PDF</span><span class="an"><b>${esc(a.nome)}</b><small>${tamTxt(a.tam)} · ${esc(primeiro(a.por))} · ${dmh(a.em)}</small></span>
-      <button class="btn sm" data-act="abrirArq" data-id="${a.id}">Abrir</button><button class="btn sm ghost" data-act="remArq" data-id="${a.id}" aria-label="Remover">${ico('x')}</button></div>`).join('')}
+      <button class="btn sm ghost" data-act="abrirArq" data-id="${a.id}">Abrir</button><button class="btn sm" data-act="baixArq" data-id="${a.id}">${ico('download')}Baixar</button><button class="btn sm ghost" data-act="remArq" data-id="${a.id}" aria-label="Remover">${ico('x')}</button></div>`).join('')}
     ${ENVIANDO && ENVIANDO.ref === ref ? `<div class="arq"><span class="ai">…</span><span class="an"><b>${esc(ENVIANDO.nome)}</b><small>Enviando ${ENVIANDO.pct}%</small></span></div>` : ''}
     <button class="btn full" data-act="anexar" data-id="${ref}" ${ENVIANDO ? 'disabled' : ''}>${ico('plus')}Anexar PDF</button></div>`;
 }
@@ -1971,6 +2182,7 @@ async function subirArquivo(file, ref) {
   if (file.size > ARQ_MAX) { toast('Arquivo maior que 25 MB'); return; }
   if (!/pdf$/i.test(file.type) && !/\.pdf$/i.test(file.name)) { toast('Escolha um arquivo PDF'); return; }
   const buf = new Uint8Array(await file.arrayBuffer()), kRaw = crypto.getRandomValues(new Uint8Array(32));
+  const anteriores = anexosDe(ref).map(x => x.id); let novo = null;
   const key = await crypto.subtle.importKey('raw', kRaw, 'AES-GCM', false, ['encrypt']);
   const partes = [], total = Math.max(1, Math.ceil(buf.length / ARQ_PARTE));
   ENVIANDO = { ref, nome: file.name, pct: 0 }; REDRAW && REDRAW(); if ($('.page')) render();
@@ -1984,13 +2196,86 @@ async function subirArquivo(file, ref) {
       partes.push(p);
       ENVIANDO.pct = Math.round((i + 1) / total * 100); REDRAW && REDRAW();
     }
-    const a = { id: uid(), ref, nome: file.name, tam: buf.length, em: nowStr(), por: EU.uid, k: b64(kRaw), partes };
+    const a = { id: uid(), ref, nome: file.name, tam: buf.length, em: nowStr(), por: EU.uid, k: b64(kRaw), partes, ...(anteriores.length ? { troca: 1 } : {}) };
+    { const al = alvoDoRef(ref); if (al && stRef(ref, al.x) === 'aprov') a.aviso = Date.now() + 60e3; }
     S.anexos.push(a);
     const [tipo, rid] = ref.split(':');
     reg(`anexou o arquivo ${file.name}`, tipo === 'nd' ? rid : undefined);
     save(); toast('Arquivo anexado');
+    novo = a;
   } catch (e) { console.error('anexo', e); toast('Não consegui enviar o arquivo. Tente de novo.'); }
   finally { ENVIANDO = null; REDRAW && $('.sheet.show') && REDRAW(); render(); }
+  if (novo) sugerirValor(novo, buf, anteriores);
+}
+
+/* ---------- leitura do PDF da ND (valor, competência, obra) ---------- */
+const PDFJS = 'https://cdn.jsdelivr.net/npm/pdfjs-dist@4.10.38/build/';
+let _pdfjs = null;
+async function carregarPdfjs() {
+  if (!_pdfjs) { const lib = await import(PDFJS + 'pdf.min.mjs'); lib.GlobalWorkerOptions.workerSrc = PDFJS + 'pdf.worker.min.mjs'; _pdfjs = lib; }
+  return _pdfjs;
+}
+const semAcento = t => t.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toUpperCase();
+async function lerPdfND(buf, nome) {
+  const lib = await carregarPdfjs(), doc = await lib.getDocument({ data: buf.slice() }).promise, pags = [];
+  for (let p = 1; p <= Math.min(doc.numPages, 5); p++) pags.push((await (await doc.getPage(p)).getTextContent()).items.map(i => i.str).join(' '));
+  const tudo = pags.join(' ').replace(/\s+/g, ' '), T = semAcento(tudo), r = { valor: null, conf: false, comp: null, obra: null, num: null };
+  const i = T.search(/DEBITAMOS A IMPORTANCIA/);
+  if (i >= 0) {
+    const m = tudo.slice(i, i + 500).match(/R\$\s*(\d{1,3}(?:\.\d{3})*,\d{2})/);
+    if (m) { r.valor = lerValor(m[1]); r.conf = tudo.split(m[1]).length > 2; }
+  }
+  const mm = T.match(/NOTA DE DEBITO\s+(JANEIRO|FEVEREIRO|MARCO|ABRIL|MAIO|JUNHO|JULHO|AGOSTO|SETEMBRO|OUTUBRO|NOVEMBRO|DEZEMBRO)\s*\/\s*(\d{4})/);
+  if (mm) r.comp = `${mm[2]}-${pad(MESES.map(semAcento).indexOf(mm[1]) + 1)}`;
+  else { const pp = T.replace(/(\d)\s+(?=[\d\/])/g, '$1').replace(/\/\s+/g, '/').match(/PERIODO:?\s*\d{2}\/(\d{2})\/(\d{4})/); if (pp) r.comp = `${pp[2]}-${pp[1]}`; }
+  const ob = T.match(/OBRA:\s*(\d{2,4})(?![\d.,])/); if (ob) r.obra = ob[1];
+  const nd = semAcento(nome || '').match(/\bND[\s_-]*(\d{1,4})\b/); if (nd) r.num = nd[1];
+  return r;
+}
+function alvoDoRef(ref) {
+  const [tipo, id] = ref.split(':');
+  const x = tipo === 'nd' ? S.nds.find(n => n.id === id) : tipo === 'rec' ? S.recs.find(n => n.id === id) : S.grade.find(g => g.id === id);
+  if (!x) return null;
+  return { x, oid: x.obra, emp: tipo === 'nd' ? 'v' : x.emp, comp: x.comp };
+}
+const stRef = (ref, x) => ref.startsWith('nd:') ? stND(x) : ref.startsWith('rec:') ? stRec(x) : x.st;
+let SUG = null;
+async function sugerirValor(a, buf, anteriores) {
+  let L; try { L = await lerPdfND(buf, a.nome); } catch (e) { console.warn('leitura do PDF', e); if (anteriores.length) L = { valor: null }; else return; }
+  const al = alvoDoRef(a.ref); if (!al) return;
+  if (L.valor != null) { a.lido = { valor: L.valor, comp: L.comp, obra: L.obra }; save(); }
+  const atual = al.x.valor ?? null, o = obra(al.oid);
+  if (!anteriores.length && (L.valor == null || L.valor === atual)) { if (L.valor != null) toast('O valor do PDF confere com a Status'); return; }
+  SUG = { aid: a.id, ref: a.ref, valor: L.valor, ant: anteriores, volta: REDRAW };
+  REDRAW = null;
+  const avisos = [];
+  if (L.comp && L.comp !== al.comp) avisos.push(`O PDF é de ${mesCurto(L.comp)}, mas foi anexado em ${mesCurto(al.comp)}.`);
+  if (L.obra && o && String(o.num) !== L.obra) avisos.push(`O PDF é da Obra ${L.obra}, mas foi anexado na ${obraNome(o)}.`);
+  if (L.valor != null && !L.conf) avisos.push('O total apareceu só uma vez no PDF. Confira antes de usar.');
+  const antNomes = anteriores.map(id => (S.anexos.find(x => x.id === id) || {}).nome).filter(Boolean);
+  openSheet(`${cab('Conferir o PDF')}
+    <p class="muted" style="margin:-6px 0 14px">${esc(obraNome(o))} · ${esc(empNome(o, al.emp))} · ${mesCurto(al.comp)}</p>
+    ${L.valor != null ? `<div class="lido"><div><small>Valor total lido no PDF</small><b class="num">${brl(L.valor)}</b></div><div><small>Valor atual na Status</small><b class="num ${atual == null ? 'muted' : ''}">${atual == null ? 'sem valor' : brl(atual)}</b></div></div>
+      <p class="hint">${esc(a.nome)}${L.comp ? ` · competência ${mesCurto(L.comp)}` : ''}${L.obra ? ` · Obra ${esc(L.obra)}` : ''}</p>`
+      : `<p style="margin-bottom:12px">Não encontrei o valor total neste PDF. O valor da Status não muda.</p>`}
+    ${avisos.map(t => `<div class="aviso">${esc(t)}</div>`).join('')}
+    ${antNomes.length ? `<label class="switch" style="margin-top:6px"><span>Substituir o PDF anterior<small class="muted" style="display:block;font-weight:400">${esc(antNomes.join(', '))} será apagado. Use quando este for a versão corrigida.</small></span><input type="checkbox" id="sgTroca" checked></label>` : ''}
+    <div class="actions">${L.valor != null && L.valor !== atual
+      ? `<button class="btn" data-act="sgOk" data-id="0">Manter ${atual == null ? 'sem valor' : 'o valor atual'}</button><button class="btn pri" data-act="sgOk" data-id="1">Usar ${brl(L.valor)}</button>`
+      : `<button class="btn pri" data-act="sgOk" data-id="0">Concluir</button>`}</div>`);
+}
+function aplicarSugestao(usar) {
+  if (!SUG) return closeSheet();
+  const s = SUG, al = alvoDoRef(s.ref), troca = $('#sgTroca') ? $('#sgTroca').checked : false; SUG = null;
+  if (usar && al && s.valor != null) {
+    al.x.valor = s.valor; const o = obra(al.oid);
+    reg(`${obraNome(o)} · ${empNome(o, al.emp)} · ${mesCurto(al.comp)}: valor ${brl(s.valor)} lido do PDF`, s.ref.startsWith('nd:') ? s.ref.slice(3) : undefined);
+  }
+  save();
+  if (troca) for (const id of s.ant) removerArquivo(id);
+  toast(usar ? 'Valor atualizado pelo PDF' : troca ? 'PDF substituído' : 'Pronto');
+  if (s.volta && $('.sheet.show')) { REDRAW = s.volta; s.volta(); } else closeSheet();
+  render();
 }
 const CACHE_ARQ = new Map();
 async function baixarArquivo(a) {
@@ -2019,6 +2304,15 @@ async function abrirArquivo(id) {
     if (janela) janela.location.href = url; else baixar(blob, a.nome);
     setTimeout(() => URL.revokeObjectURL(url), 60000);
   } catch (e) { if (janela) janela.close(); toast('Não consegui abrir o arquivo'); }
+}
+async function salvarArquivo(id) {
+  const a = S.anexos.find(x => x.id === id); if (!a) return;
+  toast('Baixando…');
+  try {
+    const blob = await baixarArquivo(a), file = new File([blob], a.nome, { type: 'application/pdf' });
+    if (ehIOS && navigator.canShare && navigator.canShare({ files: [file] })) { try { await navigator.share({ files: [file] }); } catch (e) {} return; }
+    baixar(blob, a.nome); toast('PDF baixado');
+  } catch (e) { toast('Não consegui baixar o arquivo'); }
 }
 async function removerArquivo(id) {
   const a = S.anexos.find(x => x.id === id); if (!a) return;
@@ -2069,7 +2363,20 @@ function importarStatus(d) {
 
 /* ---------- ações da aba Status ---------- */
 const A2 = {
-  stAno: v => { ui.stAno = v ? +v : null; render(); },
+  stPer: k => {
+    if (k === '12') { ui.stDe = ''; ui.stAte = ''; }
+    else if (k === 'tudo') { const l = limitesComp(); ui.stDe = l.min; ui.stAte = l.max; }
+    else if (k === 'ano') { const a = compPadrao().slice(0, 4); ui.stDe = a + '-01'; ui.stAte = a + '-12'; }
+    render();
+  },
+  stModo: k => {
+    ui.stModo = k;
+    if (k === 'ano') { const { de, ate } = periodoStatus(); ui.stDe = de.slice(0, 4) + '-01'; ui.stAte = ate.slice(0, 4) + '-12'; }
+    render();
+  },
+  stSt: k => { const l = stSel(); ui.stSts = l.includes(k) ? l.filter(x => x !== k) : [...l, k]; render(); },
+  stLimpar: () => { ui.stObra = ''; ui.stSts = []; ui.stDe = ''; ui.stAte = ''; ui.stModo = 'mes'; render(); },
+  stExcel: () => exportarStatus(),
   cel: id => { const [oid, emp, comp] = partes(id); formCelula(oid, emp, comp); },
   ceSt: k => { document.querySelectorAll('#ceSt button').forEach(b => b.classList.toggle('on', b.dataset.id === k)); const p = $('#cePagaOk'); if (p) p.checked = k === 'paga'; },
   salvarCel: () => {
@@ -2099,6 +2406,9 @@ const A2 = {
   celCriarRec: () => { const { oid, emp, comp } = CEL; formRec(null, { obra: oid, emp, comp }); },
   anexar: ref => { const f = $('#fileAnexo'); f.dataset.ref = ref; f.click(); },
   abrirArq: id => abrirArquivo(id),
+  baixArq: id => salvarArquivo(id),
+  baixTodos: () => baixarTodosPdfs(),
+  sgOk: k => aplicarSugestao(k === '1'),
   remArq: id => { const a = S.anexos.find(x => x.id === id); if (!a) return; const R = REDRAW; confirmar(`Remover o arquivo ${a.nome}?`, 'Remover', () => { removerArquivo(id); if (R) { REDRAW = R; R(); } else closeSheet(); }); },
   importarStatusArq: () => $('#fileStatus').click(),
 };
@@ -2493,9 +2803,16 @@ Object.assign(A, A2, {
   oRemEmp: id => { lerObra(); O.empresas = O.empresas.filter(e => e.id !== id); drawObra(); },
 });
 /* ---------- eventos ---------- */
+/* ações que dependem do que o cargo pode ver */
+const ACT_PERM = { abrirND: 'nds', novaND: 'nds', celCriarND: 'nds', abrirObra: 'obras', novaObra: 'obras', editObra: 'obras', abrirRec: 'recebidas', novaRec: 'recebidas', celCriarRec: 'recebidas',
+  abrirBusca: 'busca', novaNota: 'busca', exportarXlsx: 'dados', exportar: 'dados', novaEtapa: 'equipe', editEtapa: 'equipe', etMv: 'equipe', novaFolga: 'equipe', remFolga: 'equipe' };
+function permAcao(act, id) { const k = act === 'tab' ? (NAV.some(x => x[0] === id) ? id : null) : ACT_PERM[act]; return !k || pode(k); }
 document.addEventListener('click', e => {
   const el = e.target.closest('[data-act]'); if (!el || el.disabled) return;
-  const fn = A[el.dataset.act]; if (fn) { e.preventDefault(); e.stopPropagation(); fn(el.dataset.id, el); }
+  const fn = A[el.dataset.act]; if (!fn) return;
+  e.preventDefault(); e.stopPropagation();
+  if (logado() && !permAcao(el.dataset.act, el.dataset.id)) { toast('Seu cargo não tem acesso a esta parte'); return; }
+  fn(el.dataset.id, el);
 });
 document.addEventListener('submit', async e => {
   const f = e.target.dataset.form; if (!f) return;
@@ -2536,7 +2853,21 @@ document.addEventListener('change', async e => {
   if (t.id === 'ntTar') { $('#ntQuando').hidden = !t.checked; return; }
   if (t.id === 'qTar') { $('#qQuando').hidden = !t.checked; return; }
   if (t.dataset.sel === 'ndsObra') { ui.ndsObra = t.value; render(); return; }
+  if (['stDeM', 'stDeA', 'stAteM', 'stAteA', 'stAnoDe', 'stAnoAte'].includes(t.dataset.sel)) {
+    let { de, ate } = periodoStatus(); const v = t.value, k = t.dataset.sel;
+    if (k === 'stDeM') de = de.slice(0, 4) + '-' + v; if (k === 'stDeA') de = v + de.slice(4);
+    if (k === 'stAteM') ate = ate.slice(0, 4) + '-' + v; if (k === 'stAteA') ate = v + ate.slice(4);
+    if (k === 'stAnoDe') de = v + '-01'; if (k === 'stAnoAte') ate = v + '-12';
+    ui.stDe = de; ui.stAte = ate; render(); return;
+  }
+  if (t.dataset.sel === 'stObra') { ui.stObra = t.value; render(); return; }
+  if (t.dataset.sel === 'stPrec') { PREC = t.value; try { localStorage.setItem('nds2.stPrec', PREC); } catch (e) {} render(); return; }
   if (t.dataset.redraw === 'nd') { lerND(); const o = obra(N.obra); N.num = proxNum(o); N.cats = o.cats.map(c => c.id); drawND(); return; }
+  if (t.dataset.aba) {
+    const [cid, k] = partes(t.dataset.aba), v = t.checked;
+    await admFaz(() => mudarDir(d => { const c = d.cargos.find(x => x.id === cid); const l = Array.isArray(c.abas) ? c.abas : PERMS.map(p => p[0]); c.abas = v ? [...new Set([...l, k])] : l.filter(x => x !== k); }));
+    return;
+  }
   if (t.dataset.aviso) {
     const [cid, k] = partes(t.dataset.aviso), v = t.checked;
     await admFaz(() => mudarDir(d => { const c = d.cargos.find(x => x.id === cid); c.avisos ??= {}; c.avisos[k] = v; }));
@@ -2565,7 +2896,7 @@ document.addEventListener('input', e => { if (e.target.id === 'bq') { ui.bq = e.
 document.addEventListener('keydown', e => {
   if (e.key === 'Escape' && $('.sheet.show')) { closeSheet(); return; }
   if (!logado() || $('#app').hidden) return;
-  if ((e.metaKey || e.ctrlKey) && (e.key === 'k' || e.key === 'K')) { e.preventDefault(); A.abrirBusca(); return; }
+  if ((e.metaKey || e.ctrlKey) && (e.key === 'k' || e.key === 'K')) { e.preventDefault(); if (pode('busca')) A.abrirBusca(); return; }
   if (e.key === 'Enter' && (e.metaKey || e.ctrlKey) && e.target.tagName === 'TEXTAREA') {
     const b = e.target.closest('.addnota')?.querySelector('[data-act=addNota]') || $('.sheet.show .btn.pri.full'); if (b) { e.preventDefault(); b.click(); }
     return;
@@ -2575,7 +2906,7 @@ document.addEventListener('keydown', e => {
   const digitando = /INPUT|TEXTAREA|SELECT/.test(e.target.tagName);
   if (digitando || e.metaKey || e.ctrlKey || e.altKey || $('.sheet.show')) return;
   if (e.key === 'n' || e.key === 'N') { e.preventDefault(); A.novaNota(); }
-  if (e.key === '/') { e.preventDefault(); A.abrirBusca(); }
+  if (e.key === '/') { e.preventDefault(); if (pode('busca')) A.abrirBusca(); }
 });
 document.addEventListener('visibilitychange', () => { if (!document.hidden && logado()) { if (marcarAcesso()) save(); sincronizar(); } });
 window.addEventListener('online', () => logado() && sincronizar());
@@ -2592,9 +2923,10 @@ window.addEventListener('online', () => logado() && sincronizar());
   }
   const q = new URLSearchParams(location.search), qnd = q.get('nd'), qrec = q.get('rec');
   if (qnd || qrec) history.replaceState(null, '', location.pathname);
-  if (qnd && logado() && nd(qnd)) ui.view = { t: 'nd', id: qnd };
+  if (qnd && logado() && nd(qnd) && pode('nds')) ui.view = { t: 'nd', id: qnd };
+  else if ((qnd || qrec) && logado() && pode('status')) ui.tab = 'status';
   render();
-  if (qrec && logado() && S.recs.some(r => r.id === qrec)) { ui.tab = 'recebidas'; render(); formRec(qrec); }
+  if (qrec && logado() && pode('recebidas') && S.recs.some(r => r.id === qrec)) { ui.tab = 'recebidas'; render(); formRec(qrec); }
   if (logado()) {
     sincronizar(); agendarFila(4000);
     if (pushOk() && Notification.permission === 'granted') inscrever(false).catch(() => {});
