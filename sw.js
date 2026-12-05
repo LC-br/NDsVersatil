@@ -1,6 +1,6 @@
 // Guarda os arquivos do app para funcionar sem internet.
 // Sempre tenta a versão mais nova primeiro; se estiver offline, usa a guardada.
-const CACHE = 'nds2-v27';
+const CACHE = 'nds2-v28';
 const FILES = ['./', './index.html', './app.js', './manifest.json', './icon-192.png', './icon-512.png', './apple-touch-icon.png', './logo-claro.png'];
 
 self.addEventListener('install', e => {
@@ -31,7 +31,7 @@ self.addEventListener('push', e => {
   let d = {};
   try { d = e.data ? e.data.json() : {}; } catch (err) { d = { body: e.data ? e.data.text() : '' }; }
   e.waitUntil(self.registration.showNotification(d.title || 'NDs · Versátil', {
-    body: d.body || '', tag: d.tag, icon: 'icon-192.png', badge: 'icon-192.png', data: { url: d.url || './' },
+    body: d.body || '', tag: d.tag, renotify: !!(d.tag && String(d.tag).startsWith('chat-')), icon: 'icon-192.png', badge: 'icon-192.png', data: { url: d.url || './' },
   }));
 });
 

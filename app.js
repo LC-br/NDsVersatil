@@ -2,7 +2,7 @@
 /* =========================================================
    NDs · Versátil — versão 2 (multiusuário)
    ========================================================= */
-const VERSAO = '2.7';
+const VERSAO = '2.8';
 const KEY = 'nds2.dados', KEY_SYNC = 'nds2.sync', KEY_EU = 'nds2.eu', KEY_DIR = 'nds2.dirOk', KEY_PIN = 'nds2.admPub';
 const SALT = 'versatil-nds-v2', SALT_V1 = 'versatil-nds-v1';
 const SYNC_URL = 'https://caderno-sync.lc-br.workers.dev';
@@ -142,7 +142,7 @@ const nUteis = n => plural(n, 'dia útil', 'dias úteis');
    DADOS
    ========================================================= */
 let S;
-const COLS = ['obras', 'nds', 'recs', 'etapas', 'subs', 'prefs', 'sis', 'pedidos', 'acessos', 'log', 'grade', 'anexos'];
+const COLS = ['obras', 'nds', 'recs', 'etapas', 'subs', 'prefs', 'sis', 'pedidos', 'acessos', 'log', 'grade', 'anexos', 'chats'];
 function vazio() { return {}; }
 function load() {
   try { S = JSON.parse(localStorage.getItem(KEY)); } catch (e) { S = null; }
@@ -825,6 +825,7 @@ async function entrar(login, senha) {
   save(); if (usouPend) SY.pend = true; await sincronizar();
   if (usouPend && !SY.pend) localStorage.removeItem(KEY_PEND);
   if (u.admin) await recuperarAdm();
+  agendarChat(800);
 }
 async function configurar({ nome, login, senha, senhaAdm }) {
   const cand = await derivar(senha);
@@ -858,6 +859,8 @@ function sairLocal() {
   SY = null; EU = null; ADMK = null; saveSync(); saveEu();
   localStorage.removeItem(KEY); localStorage.removeItem(KEY_FILA); localStorage.removeItem(MEU_EP);
   esquecerAdm(); S = vazio(); normalizar(); tirarFoto();
+  try { localStorage.removeItem('nds2.chatLido'); } catch (e) {}
+  if (typeof CH !== 'undefined') { LIDO = {}; CH.resumo = null; CH.rver = -1; CH.msgs.clear(); CH.vistos = {}; CH.desde = {}; CH.aberto = null; CH.pend = []; CH.credC.clear(); }
 }
 async function sair() {
   const meu = localStorage.getItem(MEU_EP);
@@ -949,11 +952,14 @@ function render() {
   else {
     ui.view = null;
     if (ui.tab === 'usuarios' && !souAdm()) ui.tab = 'painel';
-    html = ({ painel: vPainel, status: vStatus, nds: vNDs, recebidas: vRecebidas, obras: vObras, tarefas: vTarefas, ind: vIndicadores, usuarios: vUsuarios, ajustes: vAjustes })[ui.tab]();
-    crumb = `<b>${({ usuarios: 'Usuários e cargos', ajustes: 'Ajustes' })[ui.tab] || NAV.find(x => x[0] === ui.tab)[1]}</b>`;
+    html = ({ painel: vPainel, status: vStatus, nds: vNDs, recebidas: vRecebidas, obras: vObras, tarefas: vTarefas, ind: vIndicadores, usuarios: vUsuarios, ajustes: vAjustes, chat: vChat })[ui.tab]();
+    crumb = `<b>${({ usuarios: 'Usuários e cargos', ajustes: 'Ajustes', chat: 'Chat' })[ui.tab] || NAV.find(x => x[0] === ui.tab)[1]}</b>`;
   }
+  const cb = $('#chatMsgs'), cpos = cb ? { top: cb.scrollTop, fim: cb.scrollHeight - cb.scrollTop - cb.clientHeight < 60 } : null;
   $('#crumb').innerHTML = crumb;
-  $('#view').innerHTML = `<div class="page">${html}</div>`;
+  $('#view').innerHTML = `<div class="page ${ui.tab === 'chat' && !ui.view ? 'pchat' : ''}">${html}</div>`;
+  document.body.classList.toggle('em-chat', ui.tab === 'chat' && !ui.view && !!CH.aberto);
+  { const nb = $('#chatMsgs'); if (nb) nb.scrollTop = !cpos || cpos.fim ? nb.scrollHeight : cpos.top; const t = $('#chatTxt'); if (t) ajustarTxt(t); }
   desenharSync();
 }
 /* redesenha depois de uma sincronização sem apagar o que a pessoa está digitando */
@@ -984,14 +990,15 @@ function desenharNav() {
   const link = (id, nome, ic, extra = '') => `<a data-act="tab" data-id="${id}" class="${ativo === id ? 'on' : ''}">${ico(ic)}${nome}${extra}</a>`;
   document.body.classList.toggle('sem-busca', !pode('busca'));
   $('#nav').innerHTML = NAV.filter(([id]) => pode(id)).map(([id, nome, ic]) => link(id, nome, ic, ct[id] ? `<span class="ct ${id === 'tarefas' ? 'al' : ''}">${ct[id]}</span>` : '')).join('')
+    + link('chat', 'Chat', 'chat', nNaoLidas() ? `<span class="ct al">${nNaoLidas()}</span>` : '')
     + `<div class="sec">${souAdm() ? 'Administração' : 'Conta'}</div>`
     + (souAdm() ? link('usuarios', 'Usuários e cargos', 'users', np ? `<span class="ct al">${np}</span>` : '') : '')
     + link('ajustes', 'Ajustes', 'cog');
   const u = eu(), c = cargo(u.cargo);
   $('#meBox').innerHTML = `${avatar(u.id)}<div style="min-width:0;flex:1"><div class="n">${esc(u.nome)}</div><div class="c">${esc(c ? c.nome : '')}</div></div><button class="btn ghost sm" data-act="sair" title="Sair">${ico('out')}</button>`;
   const bnItem = (id, nome, ic, n) => `<a data-act="tab" data-id="${id}" class="${ativo === id ? 'on' : ''}">${ico(ic)}${nome}${n ? `<span class="ct">${n}</span>` : ''}</a>`;
-  const base = [['painel', 'Painel', 'home'], ['nds', 'NDs', 'doc'], ['recebidas', 'Recebidas', 'in'], ['tarefas', 'Tarefas', 'check', nt]].filter(([id]) => pode(id));
-  const bnl = base.length ? base : [['status', 'Status', 'grid']].filter(([id]) => pode(id));
+  const base = [['painel', 'Painel', 'home'], ['nds', 'NDs', 'doc'], ['tarefas', 'Tarefas', 'check', nt]].filter(([id]) => pode(id));
+  const bnl = [...(base.length ? base : [['status', 'Status', 'grid']].filter(([id]) => pode(id))), ['chat', 'Chat', 'chat', nNaoLidas()]];
   const outros = !bnl.some(x => x[0] === ativo) && ativo;
   $('#bn').innerHTML = bnl.map(([id, nome, ic, n]) => bnItem(id, nome, ic, n)).join('')
     + `<a data-act="maisMenu" class="${outros ? 'on' : ''}">${ico('more')}Mais${np ? `<span class="ct">${np}</span>` : ''}</a>`;
@@ -1548,7 +1555,7 @@ function menuMais() {
   const it = (act, id, ic, t, x = '') => `<div class="r" data-act="${act}" data-id="${id}" style="cursor:pointer">${ico(ic)}<span>${t}</span>${x}</div>`;
   const np = souAdm() ? pendentes().length : 0;
   openSheet(`${cab('Mais')}<div class="lst">
-    ${[['status', 'grid', 'Status'], ['obras', 'build', 'Obras'], ['ind', 'chart', 'Indicadores']].filter(([k]) => pode(k)).map(([k, ic, t]) => it('tab', k, ic, t)).join('')}${pode('busca') ? it('abrirBusca', '', 'search', 'Buscar') : ''}
+    ${[['status', 'grid', 'Status'], ['recebidas', 'in', 'NDs recebidas'], ['obras', 'build', 'Obras'], ['ind', 'chart', 'Indicadores']].filter(([k]) => pode(k)).map(([k, ic, t]) => it('tab', k, ic, t)).join('')}${pode('busca') ? it('abrirBusca', '', 'search', 'Buscar') : ''}
     ${souAdm() ? it('tab', 'usuarios', 'users', 'Usuários e cargos', np ? `<span class="pill warn"><i></i>${np}</span>` : '') : ''}${it('tab', 'ajustes', 'cog', 'Ajustes')}
   </div><div class="actions"><button class="btn" data-act="sair">${ico('out')}Sair</button></div>`);
 }
@@ -1834,6 +1841,7 @@ function formCargo(id) {
   const uso = ativos().filter(u => u.cargo === CG.id).length;
   openSheet(`${cab(CG.novo ? 'Novo cargo' : 'Editar cargo')}
     <div class="field"><label for="cgNome">Nome do cargo</label><input id="cgNome" value="${esc(CG.nome)}" placeholder="Ex.: Financeiro"></div>
+    ${CG.novo ? '' : `<div class="field"><label for="cgResp">Responsável do cargo</label><select id="cgResp"><option value="">Ninguém</option>${ativos().filter(u => u.cargo === CG.id).map(u => `<option value="${u.id}" ${CG.resp === u.id ? 'selected' : ''}>${esc(u.nome)}</option>`).join('')}</select></div>`}
     
     <button class="btn pri full lg" data-act="salvarCargo">Salvar</button>
     ${!CG.novo && CG.id !== 'adm' ? `<div style="margin-top:8px"><button class="btn danger full" data-act="excluirCargo" ${uso ? 'disabled' : ''}>Excluir cargo</button></div>${uso ? `<p class="hint" style="margin-top:8px">Não dá para excluir: ${plural(uso, 'pessoa está', 'pessoas estão')} neste cargo.</p>` : ''}` : ''}`, foco('cgNome'));
@@ -2647,7 +2655,7 @@ async function baixarArquivo(a) {
     const bruto = unb64(g.j.blob.slice(3));
     pedacos.push(new Uint8Array(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: bruto.slice(0, 12) }, key, bruto.slice(12))));
   }
-  const blob = new Blob(pedacos, { type: 'application/pdf' });
+  const blob = new Blob(pedacos, { type: a.tipo || 'application/pdf' });
   CACHE_ARQ.set(a.id, blob); return blob;
 }
 async function abrirArquivo(id) {
@@ -3127,7 +3135,8 @@ const A = {
   salvarCargo: async () => {
     const nome = val('cgNome').trim(); if (!nome) { toast('Dê um nome ao cargo'); return; }
     if (cargos().some(c => c.id !== CG.id && norm(c.nome) === norm(nome))) { toast('Esse cargo já existe'); return; }
-    if (await admFaz(() => mudarDir(d => { const c = d.cargos.find(x => x.id === CG.id); if (c) c.nome = nome; else d.cargos.push({ id: CG.id, nome, avisos: CG.avisos }); }), 'Cargo salvo')) { ui.admTab = 'cargos'; closeSheet(); render(); }
+    const resp = $('#cgResp') ? val('cgResp') : null;
+    if (await admFaz(() => mudarDir(d => { const c = d.cargos.find(x => x.id === CG.id); if (c) { c.nome = nome; if (resp != null) { if (resp) c.resp = resp; else delete c.resp; } } else d.cargos.push({ id: CG.id, nome, avisos: CG.avisos }); }), 'Cargo salvo')) { ui.admTab = 'cargos'; closeSheet(); render(); }
   },
   excluirCargo: () => confirmar(`Excluir o cargo "${CG.nome}"?`, 'Excluir', () => comPK(async () => { const cid = CG.id; await apagarPortaCargo(cid); if (await admFaz(() => mudarDir(d => { d.cargos = d.cargos.filter(c => c.id !== cid); }), 'Cargo excluído')) closeSheet(); })),
   reassinar: () => admFaz(() => mudarDir(() => {}), 'Lista regravada'),
@@ -3213,6 +3222,417 @@ Object.assign(A, A2, {
   oAddEmp: () => { lerObra(); addEmpsObra(); drawObra(); setTimeout(() => $('#oEmp')?.focus(), 50); },
   oRemEmp: id => { lerObra(); O.empresas = O.empresas.filter(e => e.id !== id); drawObra(); },
 });
+/* =========================================================
+   CHAT
+   Conversas de setor (uma por cargo, automática), individuais e grupos entre setores.
+   As mensagens ficam fora dos dados principais: um cofre por conversa e por mês, cifrado com a chave do chat.
+   A chave do chat fica nos dados e não muda quando a chave dos dados muda (troca de senha de cargo).
+   Um cofre de "resumo" guarda a última mensagem de cada conversa, para saber o que há de novo.
+   Privacidade de tela: cada pessoa só vê as conversas de que participa. As individuais, nem o administrador.
+   ========================================================= */
+const CH = { resumo: null, rver: -1, msgs: new Map(), vistos: {}, desde: {}, aberto: null, timer: null, credC: new Map(), pend: [], fim: true, erro: false };
+const KEY_LIDO = 'nds2.chatLido';
+let LIDO = {}; try { LIDO = JSON.parse(localStorage.getItem(KEY_LIDO)) || {}; } catch (e) { LIDO = {}; }
+const saveLido = () => { try { localStorage.setItem(KEY_LIDO, JSON.stringify(LIDO)); } catch (e) {} };
+const chatAtivo = () => S.sis.some(x => x.id === 'chat');
+const ymDe = ms => { const d = new Date(ms); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}`; };
+const horaDe = ms => { const d = new Date(ms); return `${pad(d.getHours())}:${pad(d.getMinutes())}`; };
+const diaDe = ms => { const d = new Date(ms); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`; };
+function quandoChat(ms) {
+  if (!ms) return '';
+  const d = diaDe(ms), h = todayStr();
+  return d === h ? horaDe(ms) : d === addD(h, -1) ? 'ontem' : dm(d);
+}
+function chaveChat() {
+  let r = S.sis.find(x => x.id === 'chat');
+  if (!r && souAdm()) { r = { id: 'chat', k: b64(crypto.getRandomValues(new Uint8Array(32))) }; S.sis.push(r); save(); }
+  return r ? r.k : null;
+}
+async function credChat(nome) {
+  const k = chaveChat(); if (!k) throw new Error('sem chat');
+  const ck = k + '|' + nome; if (CH.credC.has(ck)) return CH.credC.get(ck);
+  const base = unb64(k), hx = u => [...u].map(b => b.toString(16).padStart(2, '0')).join('');
+  const h = async tag => new Uint8Array(await crypto.subtle.digest('SHA-256', junta(base, enc.encode(tag + '|' + nome))));
+  const c = { id: hx(await h('id')).slice(0, 32), tok: hx(await h('tok')), k: b64(await h('k')) };
+  CH.credC.set(ck, c); return c;
+}
+/* lê, altera e grava um cofre do chat; repete se outra pessoa gravou no meio */
+async function mexerCofre(cred, fn) {
+  for (let t = 0; t < 8; t++) {
+    const g = await api('GET', null, cred);
+    let obj = null, ver = 0;
+    if (g.status === 200) { obj = await decifrar(g.j.blob, cred); ver = g.j.ver; }
+    else if (g.status !== 404) throw new Error('GET ' + g.status);
+    const novo = fn(obj ? structuredClone(obj) : null);
+    if (!novo) return { obj, ver, mudou: false };
+    const p = await api('PUT', { baseVer: ver, blob: await cifrar(novo, cred) }, cred);
+    if (p.status === 200) return { obj: novo, ver: p.j.ver, mudou: true };
+    if (p.status !== 409) throw new Error('PUT ' + p.status);
+    await new Promise(r => setTimeout(r, 120 + Math.random() * 500));
+  }
+  throw new Error('conflito');
+}
+
+/* ---------- quem participa ---------- */
+const respDe = cid => (cargo(cid) || {}).resp || null;
+const souResp = cid => !!EU && respDe(cid) === EU.uid;
+const cargosQueRespondo = () => cargos().filter(c => souResp(c.id));
+const podeCriarGrupo = () => souAdm() || cargosQueRespondo().length > 0;
+const naEquipe = x => x && !x.removido && x.aprovado;
+const membrosGrupo = g => (g.membros || []).filter(id => { const x = usuario(id); return naEquipe(x) && (g.setores || []).includes(x.cargo); });
+const dmId = (a, b) => 'dm-' + [a, b].sort().join('-');
+function conversas() {
+  const u = eu(); if (!u) return [];
+  const adm = !!u.admin, out = [];
+  for (const c of cargos()) {
+    const membros = usuarios().filter(x => naEquipe(x) && x.cargo === c.id).map(x => x.id);
+    if (!membros.length) continue;
+    if (u.cargo === c.id || adm) out.push({ id: 'set-' + c.id, tipo: 'setor', nome: c.nome, cargo: c.id, membros, minha: u.cargo === c.id });
+  }
+  for (const g of S.chats.filter(x => x.tipo === 'grupo')) {
+    const membros = membrosGrupo(g), dentro = membros.includes(u.id);
+    if (dentro || adm) out.push({ id: g.id, tipo: 'grupo', nome: g.nome, g, membros, minha: dentro });
+  }
+  for (const d of S.chats.filter(x => x.tipo === 'dm' && (x.membros || []).includes(u.id))) {
+    const outro = d.membros.find(x => x !== u.id) || u.id;
+    out.push({ id: d.id, tipo: 'dm', nome: nomeU(outro), outro, membros: d.membros, minha: true });
+  }
+  // conversa individual aberta que ainda não tem mensagem
+  if (CH.aberto && CH.aberto.startsWith('dm-') && !out.some(c => c.id === CH.aberto)) {
+    const ids = CH.aberto.slice(3).split('-');
+    if (ids.includes(u.id)) { const outro = ids.find(x => x !== u.id) || u.id; out.push({ id: CH.aberto, tipo: 'dm', nome: nomeU(outro), outro, membros: ids, minha: true, nova: true }); }
+  }
+  const r = CH.resumo || {};
+  return out.sort((a, b) => ((r[b.id] || {}).t || 0) - ((r[a.id] || {}).t || 0) || a.nome.localeCompare(b.nome, 'pt-BR'));
+}
+const conversa = id => conversas().find(c => c.id === id);
+const naoLida = c => { const r = (CH.resumo || {})[c.id]; return !!(c.minha && r && r.t > (LIDO[c.id] || 0) && r.por !== (EU && EU.uid)); };
+const nNaoLidas = () => conversas().filter(naoLida).length;
+function podeApagar(c, m) {
+  if (!EU || !c) return false;
+  if (m.por === EU.uid) return true;
+  if (c.tipo === 'dm') return false;
+  if (souAdm()) return true;
+  const autor = usuario(m.por);
+  return c.tipo === 'grupo' && !!autor && souResp(autor.cargo);
+}
+
+/* ---------- leitura ---------- */
+async function lerResumo() {
+  const cred = await credChat('resumo');
+  const g = await api('GET', null, cred);
+  if (g.status === 404) { const m = CH.resumo === null; CH.resumo = {}; CH.rver = 0; return m; }
+  if (g.status !== 200) throw new Error('GET ' + g.status);
+  if (g.j.ver === CH.rver && CH.resumo) return false;
+  CH.resumo = await decifrar(g.j.blob, cred); CH.rver = g.j.ver; return true;
+}
+async function lerMes(conv, ym) {
+  const g = await api('GET', null, await credChat('m|' + conv + '|' + ym));
+  if (g.status === 404) { CH.msgs.set(conv + '|' + ym, []); return; }
+  if (g.status !== 200) throw new Error('GET ' + g.status);
+  const o = await decifrar(g.j.blob, await credChat('m|' + conv + '|' + ym));
+  CH.msgs.set(conv + '|' + ym, (o && o.l) || []);
+}
+const mesesConv = conv => [...CH.msgs.keys()].filter(k => k.startsWith(conv + '|')).map(k => k.slice(conv.length + 1)).sort();
+function msgsDe(conv) {
+  const l = mesesConv(conv).flatMap(ym => CH.msgs.get(conv + '|' + ym).map(m => ({ ...m, ym })));
+  const ids = new Set(l.map(m => m.id));
+  for (const p of CH.pend) if (p.conv === conv && !ids.has(p.m.id)) l.push({ ...p.m, ym: ymDe(p.m.em), pend: true });
+  return l.sort((a, b) => a.em - b.em);
+}
+/* carrega o mês atual (e o da última mensagem, se for mais antigo) da conversa aberta */
+async function carregarConversa(conv, forcar) {
+  const r = (CH.resumo || {})[conv] || {}, marca = (r.v || 0) + '|' + (r.t || 0);
+  if (!forcar && CH.vistos[conv] === marca) return false;
+  const atual = ymNow(), alvo = new Set(mesesConv(conv).filter(ym => ym >= addM(atual, -1)));
+  alvo.add(atual);
+  if (r.t) alvo.add(ymDe(r.t));
+  if (!CH.desde[conv]) CH.desde[conv] = [...alvo].sort()[0];
+  for (const ym of alvo) await lerMes(conv, ym);
+  // se o mês atual está vazio e não há nada carregado, volta até 3 meses procurando
+  if (!msgsDe(conv).length && r.t) for (let i = 1; i <= 3 && !msgsDe(conv).length; i++) { const ym = addM(atual, -i); await lerMes(conv, ym); CH.desde[conv] = ym; }
+  CH.vistos[conv] = marca;
+  return true;
+}
+function marcarLida(conv) { const r = (CH.resumo || {})[conv]; if (r && r.t && (LIDO[conv] || 0) < r.t) { LIDO[conv] = r.t; saveLido(); } }
+
+/* ---------- ciclo: resumo a cada 4 s com o chat aberto, 30 s fora dele ---------- */
+function agendarChat(ms) { clearTimeout(CH.timer); CH.timer = setTimeout(cicloChat, ms ?? (ui.tab === 'chat' && !document.hidden ? 4000 : 30000)); }
+let CICLANDO = false;
+async function cicloChat() {
+  if (CICLANDO) return agendarChat();
+  if (!logado() || !eu() || document.hidden) return agendarChat();
+  if (!chatAtivo() && !(souAdm() && chaveChat())) return agendarChat();
+  CICLANDO = true;
+  try {
+    const mudou = await lerResumo();
+    let msgs = false;
+    if (ui.tab === 'chat' && CH.aberto && conversa(CH.aberto)) { msgs = await carregarConversa(CH.aberto); marcarLida(CH.aberto); }
+    CH.erro = false;
+    if (mudou || msgs) redesenharChat(msgs);
+    else desenharNav();
+  } catch (e) { if (!CH.erro) { CH.erro = true; if (ui.tab === 'chat') redesenharChat(false); } }
+  CICLANDO = false;
+  agendarChat();
+}
+
+/* ---------- envio ---------- */
+async function tocarResumo(conv, campos) {
+  await mexerCofre(await credChat('resumo'), o => { o = o || {}; o[conv] = { ...(o[conv] || {}), ...campos, v: Date.now() }; return o; });
+}
+const previa = m => m.txt ? m.txt.replace(/\s+/g, ' ').slice(0, 80) : m.arq ? 'Arquivo: ' + m.arq.nome : '';
+async function enviarMsg(c, txt, arq) {
+  const m = { id: uid(), por: EU.uid, em: Date.now(), ...(txt ? { txt } : {}), ...(arq ? { arq } : {}) };
+  CH.pend.push({ conv: c.id, m }); redesenharChat(true, true);
+  try {
+    if (c.tipo === 'dm' && !S.chats.some(x => x.id === c.id)) { S.chats.push({ id: c.id, tipo: 'dm', membros: [...c.membros].sort(), em: nowStr() }); save(); }
+    const ym = ymDe(m.em);
+    const r = await mexerCofre(await credChat('m|' + c.id + '|' + ym), o => { o = o || { l: [] }; if (!o.l.some(x => x.id === m.id)) o.l.push(m); return o; });
+    CH.msgs.set(c.id + '|' + ym, r.obj.l);
+    await tocarResumo(c.id, { t: m.em, por: m.por, p: previa(m) });
+    LIDO[c.id] = m.em; saveLido();
+    CH.pend = CH.pend.filter(p => p.m.id !== m.id);
+    notificarChat(c, m).catch(() => {});
+    lerResumo().then(() => { CH.vistos[c.id] = ((CH.resumo[c.id] || {}).v || 0) + '|' + ((CH.resumo[c.id] || {}).t || 0); redesenharChat(false); }).catch(() => {});
+    redesenharChat(true);
+  } catch (e) {
+    const p = CH.pend.find(p => p.m.id === m.id); if (p) p.erro = true;
+    redesenharChat(false); toast('Não consegui enviar. Toque na mensagem para tentar de novo.');
+  }
+}
+async function reenviar(id) {
+  const p = CH.pend.find(x => x.m.id === id); if (!p) return;
+  CH.pend = CH.pend.filter(x => x !== p);
+  const c = conversa(p.conv); if (c) enviarMsg(c, p.m.txt, p.m.arq);
+}
+async function notificarChat(c, m) {
+  const dest = c.membros.filter(id => id !== EU.uid && naEquipe(usuario(id)));
+  const subs = (S.subs || []).filter(x => dest.includes(x.uid));
+  if (!subs.length) return;
+  const titulo = c.tipo === 'dm' ? nomeU(EU.uid) : `${c.nome} · ${primeiro(EU.uid)}`;
+  const corpo = m.txt ? m.txt.slice(0, 160) : 'Enviou o arquivo ' + m.arq.nome;
+  const msg = { title: titulo, body: corpo, tag: 'chat-' + c.id, url: './?chat=' + encodeURIComponent(c.id) };
+  const items = [];
+  for (const x of subs) items.push({ k: 'chat|' + m.id + '|' + x.id, at: Date.now(), ep: x.ep, b: await selar(x, msg) });
+  await fetch(`${SYNC_URL}/a/${SY.id}`, { method: 'PUT', cache: 'no-store', headers: { Authorization: 'Bearer ' + SY.tok, 'Content-Type': 'application/json' }, body: JSON.stringify({ chat: true, items }) });
+}
+async function editarMsg(c, m, txt) {
+  const r = await mexerCofre(await credChat('m|' + c.id + '|' + m.ym), o => { const x = o && o.l.find(y => y.id === m.id); if (!x || x.por !== EU.uid || x.txt === txt) return false; x.txt = txt; x.ed = Date.now(); return o; });
+  if (r.obj) CH.msgs.set(c.id + '|' + m.ym, r.obj.l);
+  if (r.mudou) { const ult = r.obj.l[r.obj.l.length - 1]; await tocarResumo(c.id, ult && ult.id === m.id ? { p: previa(ult) } : {}); }
+}
+async function apagarMsg(c, m) {
+  const r = await mexerCofre(await credChat('m|' + c.id + '|' + m.ym), o => { if (!o) return false; const n = o.l.length; o.l = o.l.filter(y => y.id !== m.id); return o.l.length !== n ? o : false; });
+  if (r.obj) CH.msgs.set(c.id + '|' + m.ym, r.obj.l);
+  if (r.mudou) {
+    const resto = msgsDe(c.id), ult = resto[resto.length - 1];
+    await tocarResumo(c.id, ult ? { t: ult.em, por: ult.por, p: previa(ult) } : { t: 0, por: '', p: '' });
+    // libera o espaço do arquivo no servidor
+    if (m.arq) for (const p of m.arq.partes || []) liberarParte(p).catch(() => {});
+  }
+}
+async function liberarParte(p) { const g = await api('GET', null, p); if (g.status === 200) await api('PUT', { baseVer: g.j.ver, blob: 'x' }, p); }
+async function subirArqChat(file) {
+  if (file.size > ARQ_MAX) throw new Error('Arquivo maior que 25 MB');
+  const buf = new Uint8Array(await file.arrayBuffer()), kRaw = crypto.getRandomValues(new Uint8Array(32));
+  if (!buf.length) throw new Error('O arquivo está vazio');
+  const key = await crypto.subtle.importKey('raw', kRaw, 'AES-GCM', false, ['encrypt']);
+  const partes = [], total = Math.max(1, Math.ceil(buf.length / ARQ_PARTE));
+  for (let i = 0; i < total; i++) {
+    const iv = crypto.getRandomValues(new Uint8Array(12));
+    const ct = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, buf.subarray(i * ARQ_PARTE, (i + 1) * ARQ_PARTE)));
+    const p = { id: hexAl(16), tok: hexAl(32) };
+    const r = await api('PUT', { baseVer: 0, blob: 'p1.' + b64(junta(iv, ct)) }, p);
+    if (r.status !== 200) throw new Error('Não consegui enviar o arquivo');
+    partes.push(p);
+    CH.subindo = Math.round((i + 1) / total * 100); desenharMsgs();
+  }
+  return { nome: file.name, tam: buf.length, tipo: file.type || '', k: b64(kRaw), partes };
+}
+
+/* ---------- telas ---------- */
+const icoConv = c => c.tipo === 'dm' ? avatar(c.outro) : `<span class="av ${c.tipo === 'grupo' ? 'g' : 's'}">${esc(iniciais(c.nome))}</span>`;
+function subConv(c) {
+  if (c.tipo === 'dm') { const x = usuario(c.outro), cg = x && cargo(x.cargo); return cg ? cg.nome : ''; }
+  if (c.tipo === 'setor') return `Setor · ${plural(c.membros.length, 'pessoa')}`;
+  return `${(c.g.setores || []).map(s => (cargo(s) || {}).nome).filter(Boolean).join(' + ')} · ${plural(c.membros.length, 'pessoa')}`;
+}
+function htmlLista() {
+  const l = conversas(), r = CH.resumo || {};
+  const grupo = (t, arr) => arr.length ? `<div class="chsec">${t}</div>` + arr.map(c => { const x = r[c.id] || {}, nl = naoLida(c);
+    return `<button class="chi ${CH.aberto === c.id ? 'on' : ''} ${nl ? 'nl' : ''}" data-act="chatAbrir" data-id="${esc(c.id)}">${icoConv(c)}<span class="cht"><b>${esc(c.nome)}</b><small>${x.p ? (x.por && x.por !== EU.uid && c.tipo !== 'dm' ? esc(primeiro(x.por)) + ': ' : x.por === EU.uid ? 'Você: ' : '') + esc(x.p) : esc(subConv(c))}</small></span><span class="chq">${quandoChat(x.t)}${nl ? '<i></i>' : ''}</span></button>`; }).join('') : '';
+  return `${grupo('Setores', l.filter(c => c.tipo === 'setor'))}${grupo('Grupos', l.filter(c => c.tipo === 'grupo'))}${grupo('Conversas', l.filter(c => c.tipo === 'dm'))}`;
+}
+function htmlMsgs(c) {
+  const l = msgsDe(c.id);
+  let html = CH.desde[c.id] ? `<div class="chmais"><button class="btn sm ghost" data-act="chatAntes">Mensagens de ${mesAno(addM(CH.desde[c.id], -1))}</button></div>` : '';
+  if (!l.length) return html + `<div class="empty">Nenhuma mensagem.</div>`;
+  let dia = '', ant = null;
+  for (const m of l) {
+    const d = diaDe(m.em);
+    if (d !== dia) { dia = d; ant = null; html += `<div class="chdia"><span>${d === todayStr() ? 'Hoje' : d === addD(todayStr(), -1) ? 'Ontem' : `${SEMANA[dow(d)]}, ${dmy(d)}`}</span></div>`; }
+    const meu = m.por === EU.uid, junto = ant && ant.por === m.por && m.em - ant.em < 5 * 60e3;
+    const acoes = [meu && m.txt && !m.pend ? `<button data-act="chatEditar" data-id="${m.id}">Editar</button>` : '', podeApagar(c, m) && !m.pend ? `<button data-act="chatApagar" data-id="${m.id}">Apagar</button>` : ''].join('');
+    const p = m.pend ? CH.pend.find(x => x.m.id === m.id) : null;
+    html += `<div class="chm ${meu ? 'eu' : ''} ${junto ? 'junto' : ''} ${m.pend ? 'pend' : ''}" ${p && p.erro ? `data-act="chatReenviar" data-id="${m.id}"` : ''}>
+      ${!meu && !junto ? `<div class="chau">${avatar(m.por, 'sm')}<b>${esc(nomeU(m.por))}</b></div>` : ''}
+      <div class="chb">${m.txt ? `<div class="chtx">${esc(m.txt)}</div>` : ''}${m.arq ? `<button class="charq" data-act="chatArq" data-id="${m.id}"><span class="ai">${esc((m.arq.nome.split('.').pop() || 'arq').slice(0, 4).toUpperCase())}</span><span class="an"><b>${esc(m.arq.nome)}</b><small>${tamTxt(m.arq.tam)}</small></span>${ico('download')}</button>` : ''}
+      <div class="chmeta">${m.ed ? 'editada · ' : ''}${p ? (p.erro ? 'não enviada · tocar para tentar de novo' : 'enviando…') : horaDe(m.em)}${acoes ? `<span class="chac">${acoes}</span>` : ''}</div></div></div>`;
+    ant = m;
+  }
+  if (CH.subindo != null) html += `<div class="chm eu pend"><div class="chb"><div class="chmeta">Enviando arquivo ${CH.subindo}%</div></div></div>`;
+  return html;
+}
+function vChat() {
+  if (!chatAtivo()) return `<div class="ph"><div><h1>Chat</h1></div></div><div class="empty">O chat ainda não foi ativado pelo administrador.</div>`;
+  const c = CH.aberto && conversa(CH.aberto);
+  if (CH.aberto && !c) CH.aberto = null;
+  const lista = `<div class="chl ${c ? 'tem' : ''}"><div class="chlh"><h1>Chat</h1><div class="sp"></div>
+      ${podeCriarGrupo() ? `<button class="btn sm" data-act="chatNovoGrupo" title="Novo grupo">${ico('users')}Grupo</button>` : ''}<button class="btn sm pri" data-act="chatNova" title="Nova conversa">${ico('plus')}Conversa</button></div>
+      <div class="chll" id="chatLista">${htmlLista()}</div></div>`;
+  const conv = c ? `<div class="chc"><div class="chch"><button class="btn ghost sm chvolta" data-act="chatVoltar" aria-label="Voltar">${ico('left')}</button>${icoConv(c)}<div class="cht"><b>${esc(c.nome)}</b><small>${esc(subConv(c))}${!c.minha ? ' · você vê como administrador' : ''}</small></div><div class="sp"></div>
+        ${c.tipo === 'grupo' && (souAdm() || c.g.por === EU.uid) ? `<button class="btn sm ghost" data-act="chatEditGrupo" data-id="${esc(c.id)}">Editar grupo</button>` : ''}</div>
+      <div class="chms" id="chatMsgs">${htmlMsgs(c)}</div>
+      ${CH.erro ? `<div class="cherr">Sem conexão com o chat. Tentando de novo…</div>` : ''}
+      <div class="chcomp"><button class="btn ghost" data-act="chatAnexar" aria-label="Anexar arquivo" title="Anexar arquivo" ${CH.subindo != null ? 'disabled' : ''}>${ico('clip')}</button>
+        <textarea id="chatTxt" rows="1" placeholder="Mensagem para ${esc(c.nome)}">${esc(ui.chatRasc && ui.chatRasc[c.id] || '')}</textarea>
+        <button class="btn pri" data-act="chatEnviar" aria-label="Enviar">${ico('send')}</button><input type="file" id="fileChat" hidden></div></div>`
+    : `<div class="chc vazio"><div class="empty">Escolha uma conversa.</div></div>`;
+  return `<div class="chat">${lista}${conv}</div>`;
+}
+/* redesenha só a lista e as mensagens, sem mexer no que está sendo digitado */
+function redesenharChat(msgs, rolar) {
+  if (!logado() || !eu() || $('#app').hidden) return;
+  desenharNav();
+  if (ui.tab !== 'chat' || ui.view || !$('.chat')) return;
+  const l = $('#chatLista'); if (l) l.innerHTML = htmlLista();
+  if (msgs) desenharMsgs(rolar);
+  const e = $('.cherr'); if (!CH.erro && e) e.remove();
+}
+function desenharMsgs(rolar) {
+  const box = $('#chatMsgs'), c = CH.aberto && conversa(CH.aberto); if (!box || !c) return;
+  const noFim = box.scrollHeight - box.scrollTop - box.clientHeight < 60;
+  box.innerHTML = htmlMsgs(c);
+  if (rolar || noFim) box.scrollTop = box.scrollHeight;
+}
+function posRenderChat() {
+  const box = $('#chatMsgs'); if (box) box.scrollTop = box.scrollHeight;
+  const t = $('#chatTxt'); if (t) ajustarTxt(t);
+}
+function ajustarTxt(t) { t.style.height = 'auto'; t.style.height = Math.min(160, t.scrollHeight + 2) + 'px'; }
+async function abrirConversa(id) {
+  if (!logado() || !eu()) return;
+  CH.aberto = id; ui.tab = 'chat'; ui.view = null; render(); posRenderChat();
+  if (innerWidth > 860) $('#chatTxt')?.focus();
+  try { if (await carregarConversa(id)) desenharMsgs(true); marcarLida(id); redesenharChat(false); CH.erro = false; }
+  catch (e) { CH.erro = true; redesenharChat(false); }
+}
+
+/* ---------- formulários ---------- */
+function formNovaConversa() {
+  const l = usuarios().filter(x => naEquipe(x) && x.id !== EU.uid).sort((a, b) => a.nome.localeCompare(b.nome, 'pt-BR'));
+  openSheet(`${cab('Nova conversa')}<div class="field"><input id="chBusca" placeholder="Procurar pessoa" autocomplete="off"></div>
+    <div class="lst" id="chPessoas">${l.map(x => `<div class="r" data-act="chatDM" data-id="${x.id}" data-nome="${esc(norm(x.nome + ' ' + x.login))}" style="cursor:pointer">${avatar(x.id)}<span>${esc(x.nome)}<small>${esc((cargo(x.cargo) || {}).nome || '')}</small></span></div>`).join('') || '<div class="empty">Ninguém para conversar ainda.</div>'}</div>`, foco('chBusca'));
+}
+let GR = null;
+function formGrupo(id) {
+  const g = id ? S.chats.find(x => x.id === id) : null;
+  const meus = souAdm() ? cargos().map(c => c.id) : cargosQueRespondo().map(c => c.id);
+  GR = g ? { ...structuredClone(g) } : { id: 'g-' + uid(), tipo: 'grupo', nome: '', setores: souAdm() ? [] : meus.slice(0, 1), membros: [EU.uid], por: EU.uid, novo: true };
+  drawGrupo();
+}
+function drawGrupo() {
+  const fixos = souAdm() ? [] : cargosQueRespondo().map(c => c.id);
+  const pessoas = usuarios().filter(x => naEquipe(x) && GR.setores.includes(x.cargo)).sort((a, b) => a.nome.localeCompare(b.nome, 'pt-BR'));
+  openSheet(`${cab(GR.novo ? 'Novo grupo' : 'Editar grupo')}
+    <div class="field"><label for="grNome">Nome do grupo</label><input id="grNome" value="${esc(GR.nome)}" placeholder="Ex.: Financeiro e Licitações"></div>
+    <div class="field"><span class="flabel">Setores</span><div class="chips">${cargos().map(c => `<button type="button" class="chip ${GR.setores.includes(c.id) ? 'on' : ''}" data-act="grSetor" data-id="${c.id}" ${fixos.includes(c.id) && GR.setores.includes(c.id) && GR.setores.filter(s => fixos.includes(s)).length === 1 ? 'disabled' : ''}>${esc(c.nome)}</button>`).join('')}</div></div>
+    <div class="field"><span class="flabel">Pessoas</span>${pessoas.length ? `<div class="lst">${pessoas.map(x => `<label class="r" style="cursor:pointer"><input type="checkbox" class="tg" data-grm="${x.id}" ${GR.membros.includes(x.id) ? 'checked' : ''}>${avatar(x.id, 'sm')}<span>${esc(x.nome)}<small>${esc((cargo(x.cargo) || {}).nome || '')}</small></span></label>`).join('')}</div>` : '<div class="empty">Escolha os setores.</div>'}</div>
+    <button class="btn pri full lg" data-act="salvarGrupo">${GR.novo ? 'Criar grupo' : 'Salvar'}</button>
+    ${!GR.novo ? `<div style="margin-top:8px"><button class="btn danger full" data-act="excluirGrupo">Excluir grupo</button></div>` : ''}`, GR.novo ? foco('grNome') : null);
+}
+function lerGrupo() { GR.nome = val('grNome').trim(); GR.membros = [...document.querySelectorAll('[data-grm]')].filter(e => e.checked).map(e => e.dataset.grm); }
+let ED = null;
+function formEditarMsg(m) {
+  ED = m;
+  openSheet(`${cab('Editar mensagem')}<div class="field"><textarea id="edTxt" rows="4">${esc(m.txt)}</textarea></div><button class="btn pri full lg" data-act="salvarEdMsg" id="edBtn">Salvar</button>`, foco('edTxt'));
+}
+const msgAberta = id => { const c = CH.aberto && conversa(CH.aberto); return c ? { c, m: msgsDe(c.id).find(x => x.id === id) } : {}; };
+
+const A_CHAT = {
+  chatAbrir: id => abrirConversa(id),
+  chatVoltar: () => { CH.aberto = null; render(); },
+  chatNova: () => formNovaConversa(),
+  chatDM: id => { closeSheet(); abrirConversa(dmId(EU.uid, id)); },
+  chatEnviar: () => {
+    const c = CH.aberto && conversa(CH.aberto), t = $('#chatTxt'); if (!c || !t) return;
+    const txt = t.value.trim(); if (!txt) return;
+    if (txt.length > 4000) { toast('Mensagem longa demais'); return; }
+    t.value = ''; ajustarTxt(t); if (ui.chatRasc) delete ui.chatRasc[c.id]; t.focus();
+    enviarMsg(c, txt);
+  },
+  chatReenviar: id => reenviar(id),
+  chatAnexar: () => $('#fileChat')?.click(),
+  chatArq: async id => {
+    const { m } = msgAberta(id); if (!m || !m.arq) return;
+    toast('Baixando…');
+    try {
+      const blob = await baixarArquivo({ id: 'chat-' + m.id, ...m.arq }), file = new File([blob], m.arq.nome, { type: m.arq.tipo || 'application/octet-stream' });
+      if (ehIOS && navigator.canShare && navigator.canShare({ files: [file] })) { try { await navigator.share({ files: [file] }); } catch (e) {} return; }
+      baixar(blob, m.arq.nome);
+    } catch (e) { toast('Não consegui baixar o arquivo'); }
+  },
+  chatEditar: id => { const { m } = msgAberta(id); if (m && m.por === EU.uid) formEditarMsg(m); },
+  salvarEdMsg: async () => {
+    const txt = val('edTxt').trim(), m = ED, c = CH.aberto && conversa(CH.aberto);
+    if (!txt) { toast('A mensagem não pode ficar vazia'); return; }
+    if (!m || !c) return closeSheet();
+    ocupado('edBtn', 'Salvando…');
+    try { await editarMsg(c, m, txt); closeSheet(); desenharMsgs(); }
+    catch (e) { ocupado('edBtn'); toast('Não consegui editar'); }
+  },
+  chatApagar: id => {
+    const { c, m } = msgAberta(id); if (!m || !podeApagar(c, m)) return;
+    confirmar('Apagar esta mensagem?', 'Apagar', async () => {
+      try { await apagarMsg(c, m); desenharMsgs(); redesenharChat(false); toast('Mensagem apagada'); }
+      catch (e) { toast('Não consegui apagar'); }
+    });
+  },
+  chatAntes: async () => {
+    const c = CH.aberto; if (!c || !CH.desde[c]) return;
+    const ym = addM(CH.desde[c], -1), box = $('#chatMsgs'), h0 = box ? box.scrollHeight : 0;
+    try { await lerMes(c, ym); CH.desde[c] = ym; desenharMsgs(); if (box) box.scrollTop = box.scrollHeight - h0; }
+    catch (e) { toast('Não consegui carregar'); }
+  },
+  chatNovoGrupo: () => { if (podeCriarGrupo()) formGrupo(null); },
+  chatEditGrupo: id => { const g = S.chats.find(x => x.id === id); if (g && (souAdm() || g.por === EU.uid)) formGrupo(id); },
+  grSetor: id => {
+    lerGrupo();
+    if (GR.setores.includes(id)) { GR.setores = GR.setores.filter(s => s !== id); GR.membros = GR.membros.filter(u => (usuario(u) || {}).cargo !== id); }
+    else GR.setores.push(id);
+    drawGrupo();
+  },
+  salvarGrupo: () => {
+    lerGrupo();
+    if (!GR.nome) { toast('Dê um nome ao grupo'); return; }
+    if (GR.setores.length < 2) { toast('Escolha pelo menos dois setores'); return; }
+    if (!souAdm() && !GR.setores.some(s => souResp(s))) { toast('O grupo precisa incluir o seu setor'); return; }
+    if (GR.setores.includes(eu().cargo) && !GR.membros.includes(EU.uid)) GR.membros.push(EU.uid);
+    if (membrosGrupo(GR).length < 2) { toast('Escolha pelo menos duas pessoas'); return; }
+    const { novo, ...g } = GR;
+    S.chats = S.chats.filter(x => x.id !== g.id); S.chats.push({ ...g, membros: membrosGrupo(g) });
+    reg(`${novo ? 'criou' : 'editou'} o grupo de chat ${g.nome}`); save(); closeSheet();
+    CH.aberto = g.id; ui.tab = 'chat'; render(); posRenderChat(); toast(novo ? 'Grupo criado' : 'Grupo salvo');
+  },
+  excluirGrupo: () => confirmar(`Excluir o grupo "${GR.nome}"? As mensagens deixam de aparecer para todos.`, 'Excluir', () => {
+    const id = GR.id; S.chats = S.chats.filter(x => x.id !== id); reg(`excluiu o grupo de chat ${GR.nome}`); save();
+    if (CH.aberto === id) CH.aberto = null; closeSheet(); render(); toast('Grupo excluído');
+  }),
+};
+
+Object.assign(A, A_CHAT);
+{ const _tab = A.tab; A.tab = id => { _tab(id); if (id === 'chat') { posRenderChat(); agendarChat(100); } }; }
+
 /* ---------- eventos ---------- */
 /* ações que dependem do que o cargo pode ver */
 const ACT_PERM = { abrirND: 'nds', novaND: 'nds', celCriarND: 'nds', abrirObra: 'obras', novaObra: 'obras', editObra: 'obras', abrirRec: 'recebidas', novaRec: 'recebidas', celCriarRec: 'recebidas',
@@ -3253,6 +3673,13 @@ document.addEventListener('submit', async e => {
 document.addEventListener('change', async e => {
   const t = e.target;
   if (t.id === 'fileImp' && t.files[0]) { importarArquivo(t.files[0]); t.value = ''; return; }
+  if (t.id === 'fileChat' && t.files[0]) {
+    const f = t.files[0], c = CH.aberto && conversa(CH.aberto); t.value = ''; if (!c) return;
+    CH.subindo = 0; desenharMsgs(true);
+    try { const arq = await subirArqChat(f); CH.subindo = null; await enviarMsg(c, '', arq); }
+    catch (err) { CH.subindo = null; desenharMsgs(); toast(err.message || 'Não consegui enviar o arquivo'); }
+    return;
+  }
   /* "Paga": preencher a data liga a chave; desligar a chave limpa a data */
   const PG = { dPaga: 'dPagaOk', rcPaga: 'rcPagaOk', cePaga: 'cePagaOk' }, PGd = { dPagaOk: 'dPaga', rcPagaOk: 'rcPaga', cePagaOk: 'cePaga' };
   if (PG[t.id]) { const c = $('#' + PG[t.id]); if (c && t.value) c.checked = true; return; }
@@ -3308,9 +3735,14 @@ document.addEventListener('change', async e => {
   }
   if (t.dataset.cfgc) { const c = cfgRef(); c[t.dataset.cfgc] = t.checked; save(); render(); return; }
 });
-document.addEventListener('input', e => { if (e.target.id === 'bq') { ui.bq = e.target.value; $('#bres').innerHTML = resultadosBusca(); } });
+document.addEventListener('input', e => {
+  if (e.target.id === 'bq') { ui.bq = e.target.value; $('#bres').innerHTML = resultadosBusca(); }
+  if (e.target.id === 'chatTxt') { ui.chatRasc ??= {}; if (CH.aberto) ui.chatRasc[CH.aberto] = e.target.value; ajustarTxt(e.target); }
+  if (e.target.id === 'chBusca') { const q = norm(e.target.value); for (const r of document.querySelectorAll('#chPessoas [data-nome]')) r.hidden = !!q && !r.dataset.nome.includes(q); }
+});
 document.addEventListener('keydown', e => {
   if (e.key === 'Escape' && $('.sheet.show')) { closeSheet(); return; }
+  if (e.key === 'Enter' && !e.shiftKey && e.target.id === 'chatTxt' && !e.isComposing) { e.preventDefault(); A.chatEnviar(); return; }
   if (!logado() || $('#app').hidden) return;
   if ((e.metaKey || e.ctrlKey) && (e.key === 'k' || e.key === 'K')) { e.preventDefault(); if (pode('busca')) A.abrirBusca(); return; }
   if (e.key === 'Enter' && (e.metaKey || e.ctrlKey) && e.target.tagName === 'TEXTAREA') {
@@ -3324,7 +3756,7 @@ document.addEventListener('keydown', e => {
   if (e.key === 'n' || e.key === 'N') { e.preventDefault(); A.novaNota(); }
   if (e.key === '/') { e.preventDefault(); if (pode('busca')) A.abrirBusca(); }
 });
-document.addEventListener('visibilitychange', () => { if (!document.hidden && logado()) { if (marcarAcesso()) save(); sincronizar(); } });
+document.addEventListener('visibilitychange', () => { if (!document.hidden && logado()) { if (marcarAcesso()) save(); sincronizar(); agendarChat(300); } });
 window.addEventListener('online', () => logado() && sincronizar());
 
 /* =========================================================
@@ -3337,14 +3769,15 @@ window.addEventListener('online', () => logado() && sincronizar());
     if (souAdm()) await recuperarAdm();
     if (eu() && marcarAcesso()) save();
   }
-  const q = new URLSearchParams(location.search), qnd = q.get('nd'), qrec = q.get('rec');
-  if (qnd || qrec) history.replaceState(null, '', location.pathname);
+  const q = new URLSearchParams(location.search), qnd = q.get('nd'), qrec = q.get('rec'), qchat = q.get('chat');
+  if (qnd || qrec || qchat) history.replaceState(null, '', location.pathname);
+  if (qchat && logado()) { ui.tab = 'chat'; CH.aberto = qchat; }
   if (qnd && logado() && nd(qnd) && pode('nds')) ui.view = { t: 'nd', id: qnd };
   else if ((qnd || qrec) && logado() && pode('status')) ui.tab = 'status';
   render();
   if (qrec && logado() && pode('recebidas') && S.recs.some(r => r.id === qrec)) { ui.tab = 'recebidas'; render(); formRec(qrec); }
   if (logado()) {
-    sincronizar(); agendarFila(4000);
+    sincronizar(); agendarFila(4000); agendarChat(1500);
     if (pushOk() && Notification.permission === 'granted') inscrever(false).catch(() => {});
   }
   setInterval(() => { if (!document.hidden && logado()) sincronizar(); }, 45000);
