@@ -2,7 +2,7 @@
 /* =========================================================
    NDs · Versátil — versão 2 (multiusuário)
    ========================================================= */
-const VERSAO = '2.8';
+const VERSAO = '2.9';
 const KEY = 'nds2.dados', KEY_SYNC = 'nds2.sync', KEY_EU = 'nds2.eu', KEY_DIR = 'nds2.dirOk', KEY_PIN = 'nds2.admPub';
 const SALT = 'versatil-nds-v2', SALT_V1 = 'versatil-nds-v1';
 const SYNC_URL = 'https://caderno-sync.lc-br.workers.dev';
@@ -1046,7 +1046,7 @@ function vPainel() {
   const comp = ui.comp, obras = obrasOrd();
   const cabec = `<div class="ph"><div><h1>Painel</h1><p>Competência de ${MESES[+comp.slice(5) - 1]} · prazo de envio ${dm(prazoData(comp))}</p></div><div class="sp"></div>
     <div class="acts">${compSel()}<button class="btn pri" data-act="novaND" data-id="|${comp}">${ico('plus')}Nova ND</button></div></div>`;
-  if (!obras.length) return cabec + `<div class="card"><div class="empty">Nenhuma obra cadastrada ainda.<br>Comece cadastrando as obras em consórcio.<br><button class="btn pri" data-act="novaObra">Cadastrar obra</button></div></div>`;
+  if (!obras.length) return cabec + `<div class="card"><div class="empty">Nenhuma obra cadastrada ainda.<br><button class="btn pri" data-act="novaObra">Cadastrar obra</button></div></div>`;
   const lista = obras.map(o => ({ o, n: ndDe(o.id, comp) }));
   const env = lista.filter(x => x.n && foiEnviada(x.n)).length, fim = lista.filter(x => x.n && concluida(x.n)).length;
   const corr = lista.filter(x => x.n && papel(x.n.etapa) === 'correcao');
@@ -1059,7 +1059,8 @@ function vPainel() {
   let filtrada = lista;
   if (ui.filtro === 'pend') filtrada = lista.filter(x => !x.n || !concluida(x.n));
   if (ui.filtro === 'minhas') filtrada = lista.filter(x => x.n && respND(x.n) === EU.uid);
-  return cabec + `
+  const ub = ultBackup(), lembrarBackup = souAdm() && (!ub || diasEntre(ub, todayStr()) > 30);
+  return cabec + `${lembrarBackup ? `<div class="note warn" style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:16px"><span style="flex:1">${ub ? `Último backup em ${dmy(ub)}.` : 'Nenhum backup feito ainda.'}</span><button class="btn sm" data-act="exportar">Exportar backup</button></div>` : ''}
   <div class="kpis">
     <div class="kpi"><div class="l">Enviadas à consorciada</div><div class="v num">${env} <small>de ${lista.length}</small></div><div class="bar"><i style="width:${lista.length ? env / lista.length * 100 : 0}%"></i></div></div>
     <div class="kpi"><div class="l">Prazo de envio</div>${prazoV}</div>
@@ -1417,6 +1418,7 @@ function vIndicadores() {
 }
 
 /* ---------- Usuários e cargos (administrador) ---------- */
+const notifsDe = uid => { const l = (S.subs || []).filter(x => x.uid === uid).map(x => esc(String(x.nome || 'Aparelho').split(' de ')[0])); return l.length ? l.join(', ') : '<span class="late">desativadas</span>'; };
 function vUsuarios() {
   const cab = `<div class="ph"><div><h1>Usuários e cargos <span class="badge">ADM</span></h1></div><div class="sp"></div>
     <div class="acts">${ADMK ? `<button class="btn" data-act="travarAdm">${ico('lock')}Travar</button>${ui.admTab === 'usuarios' ? `<button class="btn pri" data-act="novoUser">${ico('plus')}Novo usuário</button>` : ui.admTab === 'cargos' ? `<button class="btn pri" data-act="novoCargo">${ico('plus')}Novo cargo</button>` : ''}` : ''}</div></div>`;
@@ -1432,7 +1434,7 @@ function vUsuarios() {
     const inf = portasInfo(), atv = portasAtivas(), falta = faltamSenha();
     corpo = `<div class="card" style="margin-bottom:16px"><div class="ch"><h2>Senhas de acesso</h2></div>
       <div class="rows">${cs.map(c => { const n = ativos().filter(u => u.cargo === c.id).length;
-        return `<div class="r"><span>${esc(c.nome)}<small>${plural(n, 'pessoa')} · ${inf[c.id] ? `senha definida em ${dmy(inf[c.id])}` : `<span class="${n && atv ? 'late' : ''}">sem senha</span>`}</small></span><button class="btn sm" data-act="senhaCargo" data-id="${c.id}">${ico('key')}${inf[c.id] ? 'Trocar' : 'Definir'}</button></div>`; }).join('')}
+        return `<div class="r"><span>${esc(c.nome)}<small>${plural(n, 'pessoa')} · ${inf[c.id] ? `senha definida em ${dmy(inf[c.id])}` : `<span class="${n && atv ? 'late' : ''}">sem senha</span>`} · responsável: ${c.resp && usuario(c.resp) ? esc(nomeU(c.resp)) : 'ninguém'}</small></span>${c.id !== 'adm' ? `<button class="btn sm" data-act="editCargo" data-id="${c.id}">${ico('users')}Responsável</button>` : ''}<button class="btn sm" data-act="senhaCargo" data-id="${c.id}">${ico('key')}${inf[c.id] ? 'Trocar' : 'Definir'}</button></div>`; }).join('')}
       ${atv ? '' : `<div class="r"><span>${falta.length ? `Falta definir: ${esc(falta.map(c => c.nome).join(', '))}` : 'Todos os cargos com pessoas têm senha'}</span><button class="btn sm pri" data-act="ativarSenhas" ${falta.length ? 'disabled' : ''}>Ativar senhas por cargo</button></div>`}</div></div>
       <div class="card" style="margin-bottom:16px"><div class="ch"><h2>O que cada cargo vê</h2></div>
       <div class="tw"><table class="mx"><thead><tr><th>Parte do app</th>${cs.map(c => `<th><button data-act="editCargo" data-id="${c.id}" title="Renomear ou excluir" style="color:var(--ink2);font-weight:500">${esc(c.nome)}</button></th>`).join('')}</tr></thead>
@@ -1449,17 +1451,17 @@ function vUsuarios() {
   } else if (ui.admTab === 'seg') {
     corpo = `<div style="max-width:820px">
       ${portasAtivas() ? '' : `<div class="dz"><div style="flex:1"><h3>Trocar senha da equipe</h3></div><button class="btn red" data-act="formTrocarSenha">${ico('key')}Trocar senha</button></div>`}
-      <div class="dz neu"><div style="flex:1"><h3>Histórico do Status</h3></div><button class="btn" data-act="importarStatusArq">Importar arquivo</button></div>
-      <div class="dz neu"><div style="flex:1"><h3>Trazer dados da v1</h3></div><button class="btn" data-act="formV1">Importar da v1</button></div>
+      <div class="dz neu"><div style="flex:1"><h3>Restaurar backup</h3></div><button class="btn" data-act="importar">Escolher arquivo</button></div>
       <div class="dz neu"><div style="flex:1"><h3>Senha de administrador</h3></div><button class="btn" data-act="formSenhaAdm">Trocar</button></div>
     </div>`;
   } else {
     const l = [...usuarios()].sort((a, b) => (a.removido ? 1 : 0) - (b.removido ? 1 : 0) || (b.admin ? 1 : 0) - (a.admin ? 1 : 0) || a.nome.localeCompare(b.nome));
     const pend = pendentes();
     corpo = `${pend.length ? `<div class="note warn">${pend.map(u => `<div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:2px 0"><span style="flex:1"><b>${esc(u.nome)}</b> entrou pela primeira vez (${esc((pedido(u.id) || {}).aparelho || 'aparelho')}, ${relativo((pedido(u.id) || {}).em)}) e aguarda aprovação.</span><button class="btn sm" data-act="recusar" data-id="${u.id}">Recusar</button><button class="btn sm pri" data-act="aprovar" data-id="${u.id}">Aprovar</button></div>`).join('')}</div>` : ''}
-      <div class="card"><div class="tw"><table><thead><tr><th>Usuário</th><th>Cargo</th><th class="hide-m">Último acesso</th><th>Status</th><th></th></tr></thead><tbody>
+      <div class="card"><div class="tw"><table><thead><tr><th>Usuário</th><th>Cargo</th><th class="hide-m">Notificações</th><th class="hide-m">Último acesso</th><th>Status</th><th></th></tr></thead><tbody>
       ${l.map(u => { const s = statusU(u), c = cargo(u.cargo);
         return `<tr><td><div style="display:flex;gap:10px;align-items:center">${avatar(u.id)}<div class="ob"><b>${esc(u.nome)}</b><span class="mono">${esc(u.login)}</span></div></div></td><td>${esc(c ? c.nome : '—')}${portasAtivas() && c && !portasInfo()[c.id] ? ' <small class="late">· sem senha</small>' : ''}</td>
+        <td class="hide-m muted">${notifsDe(u.id)}</td>
         <td class="hide-m muted nw">${u.id === EU.uid ? 'agora' : relativo((acesso(u.id) || {}).em)}</td><td><span class="pill ${s.c}"><i></i>${s.t}</span></td>
         <td style="text-align:right">${s.t === 'Pediu acesso' ? `<button class="btn sm pri" data-act="aprovar" data-id="${u.id}">Aprovar</button> ` : ''}<button class="btn ghost sm" data-act="editUser" data-id="${u.id}">Editar</button></td></tr>`; }).join('')}
       </tbody></table></div></div>`;
@@ -2161,7 +2163,8 @@ async function exportar() {
   catch (e) { if (e.name === 'AbortError') return; }
   baixar(blob, nome); backupFeito();
 }
-function backupFeito() { S.ultimoBackup = todayStr(); persistir(); render(); toast('Backup exportado'); }
+function backupFeito() { S.ultimoBackup = todayStr(); if (souAdm()) { cfgRef().ultBackup = todayStr(); save(); } else persistir(); render(); toast('Backup exportado'); }
+const ultBackup = () => [S.ultimoBackup || '', cfg().ultBackup || ''].sort().pop();
 function importarArquivo(file) {
   if (!souAdm()) { toast('Só o administrador importa dados'); return; }
   const rd = new FileReader();
