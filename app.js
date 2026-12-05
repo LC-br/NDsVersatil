@@ -2,7 +2,7 @@
 /* =========================================================
    NDs · Versátil — versão 2 (multiusuário)
    ========================================================= */
-const VERSAO = '2.9';
+const VERSAO = '3.0';
 const KEY = 'nds2.dados', KEY_SYNC = 'nds2.sync', KEY_EU = 'nds2.eu', KEY_DIR = 'nds2.dirOk', KEY_PIN = 'nds2.admPub';
 const SALT = 'versatil-nds-v2', SALT_V1 = 'versatil-nds-v1';
 const SYNC_URL = 'https://caderno-sync.lc-br.workers.dev';
@@ -142,7 +142,7 @@ const nUteis = n => plural(n, 'dia útil', 'dias úteis');
    DADOS
    ========================================================= */
 let S;
-const COLS = ['obras', 'nds', 'recs', 'etapas', 'subs', 'prefs', 'sis', 'pedidos', 'acessos', 'log', 'grade', 'anexos', 'chats'];
+const COLS = ['obras', 'nds', 'recs', 'etapas', 'subs', 'prefs', 'sis', 'pedidos', 'acessos', 'log', 'grade', 'anexos', 'chats', 'aparelhos', 'lixeira'];
 function vazio() { return {}; }
 function load() {
   try { S = JSON.parse(localStorage.getItem(KEY)); } catch (e) { S = null; }
@@ -796,6 +796,7 @@ async function entrar(login, senha) {
   const cand = await derivar(senha);
   let g;
   try { g = await api('GET', null, cand); } catch (e) { throw new Error('Sem conexão. O primeiro acesso em cada aparelho precisa de internet.'); }
+  if (g.status === 429) throw new Error('Muitas tentativas erradas a partir desta rede. Aguarde 15 minutos e tente de novo.');
   if (g.status === 404) throw new Error('Usuário ou senha incorretos.');
   if (g.status !== 200) throw new Error('O servidor não respondeu. Tente de novo.');
   let remoto = await decifrar(g.j.blob, cand), mestre = cand, ver = g.j.ver, porta = null, cargoP = null;
@@ -821,7 +822,8 @@ async function entrar(login, senha) {
   if (usouPend) { SNAP = new Map(); S = mesclar(S, pend); normalizar(); await validarDir(); }
   tirarFoto();
   if (!u.aprovado && !pedido(u.id)) S.pedidos.push({ id: u.id, em: nowStr(), aparelho: nomeAparelho() });
-  marcarAcesso(true);
+  localStorage.removeItem(KEY_DEV);
+  marcarAcesso(true); regAcesso(`entrou no app (${nomeAparelho()})`);
   save(); if (usouPend) SY.pend = true; await sincronizar();
   if (usouPend && !SY.pend) localStorage.removeItem(KEY_PEND);
   if (u.admin) await recuperarAdm();
@@ -846,8 +848,20 @@ async function configurar({ nome, login, senha, senhaAdm }) {
   reg('Configurou o app');
   marcarAcesso(true); save(); await sincronizar();
 }
+const KEY_DEV = 'nds2.aparelho';
+function meuAparelho() { let d = localStorage.getItem(KEY_DEV); if (!d) { d = uid() + uid(); localStorage.setItem(KEY_DEV, d); } return d; }
+function regAcesso(txt) { if (EU) S.log.push({ id: uid(), em: nowStr(), por: EU.uid, txt, ac: 1 }); }
+function marcarAparelho() {
+  if (!EU) return false;
+  const id = meuAparelho(), agora = nowStr(); let a = S.aparelhos.find(x => x.id === id);
+  if (a && a.em && a.em.slice(0, 13) === agora.slice(0, 13) && a.uid === EU.uid) return false;
+  if (!a) { a = { id, uid: EU.uid, nome: nomeAparelho(), desde: agora }; S.aparelhos.push(a); }
+  a.uid = EU.uid; a.em = agora; return true;
+}
+const aparelhoFora = () => { const a = EU && S.aparelhos.find(x => x.id === localStorage.getItem(KEY_DEV)); return !!(a && a.fora); };
 function marcarAcesso(forcar) {
   if (!EU) return;
+  if (marcarAparelho()) forcar = true;
   const a = acesso(EU.uid), agora = nowStr();
   if (!forcar && a && a.em.slice(0, 13) === agora.slice(0, 13)) return false;
   if (a) a.em = agora; else S.acessos.push({ id: EU.uid, em: agora });
@@ -857,7 +871,7 @@ function sairLocal() {
   const meu = localStorage.getItem(MEU_EP);
   if (meu && S && S.subs.some(x => x.ep === meu)) { S.subs = S.subs.filter(x => x.ep !== meu); }
   SY = null; EU = null; ADMK = null; saveSync(); saveEu();
-  localStorage.removeItem(KEY); localStorage.removeItem(KEY_FILA); localStorage.removeItem(MEU_EP);
+  localStorage.removeItem(KEY); localStorage.removeItem(KEY_FILA); localStorage.removeItem(MEU_EP); localStorage.removeItem(KEY_DEV);
   esquecerAdm(); S = vazio(); normalizar(); tirarFoto();
   try { localStorage.removeItem('nds2.chatLido'); } catch (e) {}
   if (typeof CH !== 'undefined') { LIDO = {}; CH.resumo = null; CH.rver = -1; CH.msgs.clear(); CH.vistos = {}; CH.desde = {}; CH.aberto = null; CH.pend = []; CH.credC.clear(); }
@@ -909,7 +923,8 @@ function importarDados(d, substituir) {
   const limpa = arr => (arr || []).filter(x => x && x.id != null).map(x => { const { u, uf, u0, ...r } = x; return r; });
   const obras = limpa(d.obras), nds = limpa(d.nds).map(n => ({ resp, ...n })), recs = limpa(d.recs);
   const grade = limpa(d.grade), anexos = limpa(d.anexos), log = limpa(d.log);
-  const cols = { obras, nds, recs, ...(Array.isArray(d.grade) ? { grade } : {}), ...(Array.isArray(d.anexos) ? { anexos } : {}) };
+  const cols = { obras, nds, recs, ...(Array.isArray(d.grade) ? { grade } : {}), ...(Array.isArray(d.anexos) ? { anexos } : {}), ...(Array.isArray(d.chats) ? { chats: limpa(d.chats) } : {}), ...(Array.isArray(d.lixeira) ? { lixeira: limpa(d.lixeira) } : {}) };
+  if (d.chatMsgs && typeof d.chatMsgs === 'object') restaurarChat(d.chatMsgs).then(n => n && toast(`Chat: ${plural(n, 'mensagem restaurada', 'mensagens restauradas')}`)).catch(() => toast('Não consegui restaurar as mensagens do chat'));
   const add = (col, arr) => { for (const x of arr) if (!S[col].some(y => y.id === x.id)) S[col].push(x); };
   if (substituir) { for (const c in cols) S[c] = cols[c]; if (d.etapas && d.etapas.length) S.etapas = limpa(d.etapas); }
   else for (const c in cols) add(c, cols[c]);
@@ -938,6 +953,7 @@ function render() {
   if (!u) { if (!usuarios().length) { AUTH = { tela: 'carregando', txt: 'Carregando dados…', sair: true }; return renderAuth(); } sairLocal(); AUTH = { tela: 'login', msg: 'Seu usuário não existe mais. Fale com o administrador.' }; return renderAuth(); }
   if (u.removido) { sairLocal(); AUTH = { tela: 'login', msg: 'Seu acesso foi removido pelo administrador.' }; return renderAuth(); }
   if (SY.cargo && u.cargo !== SY.cargo) return senhaTrocada('cargo');
+  if (aparelhoFora()) { sairLocal(); AUTH = { tela: 'login', msg: 'Este aparelho foi desconectado pelo administrador.' }; return renderAuth(); }
   if (!u.aprovado) return renderEspera(u);
   $('#auth').hidden = true; $('#app').hidden = false;
   ui.comp ||= compPadrao();
@@ -1060,7 +1076,7 @@ function vPainel() {
   if (ui.filtro === 'pend') filtrada = lista.filter(x => !x.n || !concluida(x.n));
   if (ui.filtro === 'minhas') filtrada = lista.filter(x => x.n && respND(x.n) === EU.uid);
   const ub = ultBackup(), lembrarBackup = souAdm() && (!ub || diasEntre(ub, todayStr()) > 30);
-  return cabec + `${lembrarBackup ? `<div class="note warn" style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:16px"><span style="flex:1">${ub ? `Último backup em ${dmy(ub)}.` : 'Nenhum backup feito ainda.'}</span><button class="btn sm" data-act="exportar">Exportar backup</button></div>` : ''}
+  return cabec + `${ui.backupPerm ? `<div class="note warn" style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:16px"><span style="flex:1">O backup automático precisa da sua permissão para gravar na pasta.</span><button class="btn sm" data-act="backupPermitir">Permitir</button></div>` : ''}${lembrarBackup ? `<div class="note warn" style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:16px"><span style="flex:1">${ub ? `Último backup em ${dmy(ub)}.` : 'Nenhum backup feito ainda.'}</span><button class="btn sm" data-act="exportar">Exportar backup</button></div>` : ''}
   <div class="kpis">
     <div class="kpi"><div class="l">Enviadas à consorciada</div><div class="v num">${env} <small>de ${lista.length}</small></div><div class="bar"><i style="width:${lista.length ? env / lista.length * 100 : 0}%"></i></div></div>
     <div class="kpi"><div class="l">Prazo de envio</div>${prazoV}</div>
@@ -1175,7 +1191,7 @@ function vND(n) {
   const logND = S.log.filter(x => x.ref === n.id).sort((a, b) => b.em.localeCompare(a.em)).slice(0, 30);
   return `<button class="back" data-act="voltar">${ico('left')}Voltar</button>
   <div class="ph"><div><h1>${esc(ndTitulo(n))}</h1><p>${esc(o.consorcio || o.consorciada || '')}${o.consorcio || o.consorciada ? ' · ' : ''}competência ${nomeMes(n.comp)} · ${situacao}${sr ? ` · <span class="late">sem resposta há ${plural(sr, 'dia útil', 'dias úteis')}</span>` : ''}</p></div><div class="sp"></div>
-    <div class="acts"><button class="btn" data-act="editND" data-id="${n.id}">Editar</button>${prox.map(b => `<button class="btn ${b.cls}" data-act="irEtapa" data-id="${n.id}|${b.id}">${esc(b.nome)}</button>`).join('')}</div></div>
+    <div class="acts">${chatAtivo() ? `<button class="btn" data-act="ndNoChat" data-id="${n.id}">${ico('chat')}Chat</button>` : ''}<button class="btn" data-act="editND" data-id="${n.id}">Editar</button>${prox.map(b => `<button class="btn ${b.cls}" data-act="irEtapa" data-id="${n.id}|${b.id}">${esc(b.nome)}</button>`).join('')}</div></div>
   <div class="steps">${passos}</div>
   <div class="tabs">${[['check', 'Checklist', tot ? `${ok}/${tot}` : ''], ['envios', 'Envios e correções', n.rodadas.length || ''], ['notas', 'Anotações', nNotas || ''], ['hist', 'Histórico', '']].map(([k, nome, c]) => `<button class="${t === k ? 'on' : ''}" data-act="ndTab" data-id="${k}">${nome} <span class="muted">${c}</span></button>`).join('')}</div>
   <div class="grid2">
@@ -1425,7 +1441,7 @@ function vUsuarios() {
   if (!ADMK) return cab + `<div class="card" style="max-width:460px"><div class="cb">
     <h2 style="font-size:14px;font-weight:600;margin-bottom:4px">Desbloquear administração</h2>
     <form data-form="adm"><div class="field"><input id="admSenha" type="password" autocomplete="current-password" placeholder="Senha de administrador"></div><button class="btn pri full" type="submit">Desbloquear</button></form></div></div>`;
-  const tabs = `<div class="tabs">${[['usuarios', 'Usuários', usuarios().length], ['cargos', 'Cargos e avisos', cargos().length], ['ativ', 'Atividade', ''], ['seg', 'Segurança e dados', '']].map(([k, t, c]) => `<button class="${ui.admTab === k ? 'on' : ''}" data-act="admTab" data-id="${k}">${t} <span class="muted">${c}</span></button>`).join('')}</div>`;
+  const tabs = `<div class="tabs">${[['usuarios', 'Usuários', usuarios().length], ['cargos', 'Cargos e avisos', cargos().length], ['ativ', 'Atividade', ''], ['adm', 'Painel', ''], ['lixo', 'Lixeira', S.lixeira.length || ''], ['seg', 'Segurança e dados', '']].map(([k, t, c]) => `<button class="${ui.admTab === k ? 'on' : ''}" data-act="admTab" data-id="${k}">${t} <span class="muted">${c}</span></button>`).join('')}</div>`;
   const aviso = DIR_INVALIDO ? `<div class="note bad">Alguém tentou alterar a lista de usuários sem a sua senha de administrador. A alteração foi ignorada. <br><button class="btn sm" data-act="reassinar">Regravar a lista válida</button></div>` : '';
   let corpo = '';
   if (ui.admTab === 'cargos') {
@@ -1443,9 +1459,14 @@ function vUsuarios() {
       <div class="tw"><table class="mx"><thead><tr><th>Aviso</th>${cs.map(c => `<th><button data-act="editCargo" data-id="${c.id}" title="Renomear ou excluir" style="color:var(--ink2);font-weight:500">${esc(c.nome)}</button></th>`).join('')}</tr></thead>
       <tbody>${AVISOS.map(([k, t]) => `<tr><td>${t}</td>${cs.map(c => `<td><input type="checkbox" class="tg" data-aviso="${c.id}|${k}" ${c.avisos && c.avisos[k] ? 'checked' : ''}></td>`).join('')}</tr>`).join('')}
       <tr><td class="muted">Pessoas no cargo</td>${cs.map(c => `<td class="muted num">${ativos().filter(u => u.cargo === c.id).length}</td>`).join('')}</tr></tbody></table></div></div>`;
+  } else if (ui.admTab === 'adm') {
+    corpo = vPainelAdm();
+  } else if (ui.admTab === 'lixo') {
+    const l = [...S.lixeira].sort((a, b) => b.em - a.em);
+    corpo = `<div class="card">${l.length ? `<div class="tw"><table><thead><tr><th>O quê</th><th>Quem excluiu</th><th>Quando</th><th class="hide-m">Some em</th><th></th></tr></thead><tbody>${l.map(x => `<tr><td>${esc(x.nome)}</td><td class="nw">${esc(primeiro(x.por))}</td><td class="nw muted">${dmh(nowDe(x.em))}</td><td class="hide-m nw muted">${Math.max(0, 30 - Math.floor((Date.now() - x.em) / 864e5))} dias</td><td style="text-align:right"><button class="btn sm" data-act="restaurarLixo" data-id="${x.id}">Restaurar</button></td></tr>`).join('')}</tbody></table></div>` : `<div class="empty">A lixeira está vazia.</div>`}</div>`;
   } else if (ui.admTab === 'ativ') {
-    const l = [...S.log].sort((a, b) => b.em.localeCompare(a.em)).slice(0, 300);
-    corpo = `<div class="card"><div class="ch"><h2>Atividade recente</h2><span class="c">últimos ${l.length} registros</span></div>
+    const l = [...S.log].filter(x => !ui.soAcessos || x.ac).sort((a, b) => b.em.localeCompare(a.em)).slice(0, 300);
+    corpo = `<div class="card"><div class="ch"><h2>Atividade recente</h2><div class="sp"></div><div class="seg"><button class="${ui.soAcessos ? '' : 'on'}" data-act="ativFiltro" data-id="">Tudo</button><button class="${ui.soAcessos ? 'on' : ''}" data-act="ativFiltro" data-id="1">Acessos</button></div></div>
       ${l.length ? `<div class="tw"><table><thead><tr><th>Quando</th><th>Quem</th><th>O quê</th></tr></thead><tbody>${l.map(x => { const n = x.ref && nd(x.ref);
         return `<tr ${n ? `class="cl" data-act="abrirND" data-id="${n.id}"` : ''}><td class="nw muted num">${dmh(x.em)}</td><td class="nw"><span style="display:inline-flex;align-items:center;gap:6px">${avatar(x.por, 'sm')}${esc(primeiro(x.por))}</span></td><td>${n ? `<b style="font-weight:500">${esc(ndTitulo(n))}</b> · ` : ''}${esc(x.txt)}</td></tr>`; }).join('')}</tbody></table></div>` : `<div class="empty">Nada registrado.</div>`}</div>`;
   } else if (ui.admTab === 'seg') {
@@ -1467,6 +1488,57 @@ function vUsuarios() {
       </tbody></table></div></div>`;
   }
   return cab + tabs + aviso + corpo;
+}
+
+/* ---------- backup automático semanal: no computador do administrador (Chrome ou Edge), grava os dados numa pasta escolhida uma vez ---------- */
+const temPasta = () => 'showDirectoryPicker' in window;
+async function pastaBackup() { try { return (await idb('readonly', st => st.get('pastaBackup'))) || null; } catch (e) { return null; } }
+async function montarBackup() {
+  const { del, subs, sis, pedidos, acessos, aparelhos, ...limpo } = S;
+  try { limpo.chatMsgs = await coletarChat(); } catch (e) {}
+  return JSON.stringify(limpo, null, 2);
+}
+async function backupAutomatico(forcar) {
+  if (!souAdm() || !temPasta()) return false;
+  const h = await pastaBackup(); if (!h) return false;
+  const ult = cfg().ultAuto || ''; if (!forcar && ult && diasEntre(ult, todayStr()) < 7) return false;
+  if ((await h.queryPermission({ mode: 'readwrite' })) !== 'granted') { if (!ui.backupPerm) { ui.backupPerm = true; render(); } return false; }
+  ui.backupPerm = false;
+  const nome = `nds-backup-${todayStr()}.json`;
+  const f = await h.getFileHandle(nome, { create: true }), w = await f.createWritable();
+  await w.write(await montarBackup()); await w.close();
+  // guarda só os 4 mais recentes
+  const lista = []; for await (const [n, e] of h.entries()) if (e.kind === 'file' && /^nds-backup-\d{4}-\d{2}-\d{2}\.json$/.test(n)) lista.push(n);
+  lista.sort(); for (const n of lista.slice(0, -4)) { try { await h.removeEntry(n); } catch (e) {} }
+  const c = cfgRef(); c.ultAuto = todayStr(); c.ultBackup = todayStr(); S.ultimoBackup = todayStr(); save(); render();
+  return true;
+}
+
+/* ---------- painel do administrador ---------- */
+function vPainelAdm() {
+  if (!ui.filaInfo) setTimeout(() => A.admFila(), 50);
+  const tamDados = new Blob([JSON.stringify(dadosSync(S))]).size, pdfs = S.anexos.reduce((t, a) => t + (a.tam || 0), 0);
+  const lixoPdf = S.lixeira.flatMap(x => x.dados.anexos || []).reduce((t, a) => t + (a.tam || 0), 0);
+  const semNotif = ativos().filter(u => u.aprovado && !S.subs.some(x => x.uid === u.id));
+  const ub = ultBackup(), fi = ui.filaInfo || {};
+  const kpi = (l, v, h) => `<div class="kpi"><div class="l">${l}</div><div class="v num">${v}</div><div class="h">${h}</div></div>`;
+  return `<div class="kpis k5">
+      ${kpi('Dados do app', tamTxt(tamDados), 'sem compressão')}
+      ${kpi('PDFs anexados', plural(S.anexos.length, 'arquivo'), pdfs ? tamTxt(pdfs) : '—')}
+      ${kpi('Lixeira', plural(S.lixeira.length, 'item', 'itens'), lixoPdf ? tamTxt(lixoPdf) + ' de PDF' : 'sem PDF')}
+      ${kpi('Último backup', ub ? dm(ub) : '—', ub ? `há ${plural(diasEntre(ub, todayStr()), 'dia')}` : 'nunca')}
+      ${kpi('Aparelhos', S.aparelhos.filter(a => !a.fora).length, `${S.subs.length} com notificação`)}
+    </div>
+    <div class="grid2 eq" style="margin-top:16px">
+      <div class="card"><div class="ch"><h2>Sem notificação</h2><span class="c">${semNotif.length || ''}</span></div>${semNotif.length ? `<div class="rows">${semNotif.map(u => `<div class="r"><span style="display:flex;gap:10px;align-items:center">${avatar(u.id)}<span>${esc(u.nome)}<small>${esc((cargo(u.cargo) || {}).nome || '')}</small></span></span></div>`).join('')}</div>` : `<div class="empty">Todos ativaram.</div>`}</div>
+      <div class="card"><div class="ch"><h2>Envio de avisos</h2><div class="sp"></div><button class="btn sm ghost" data-act="admFila">Atualizar</button></div><div class="rows">
+        ${fi.erro ? `<div class="r"><span class="late">Não consegui consultar o servidor</span></div>` : `
+        <div class="r"><span>Avisos agendados</span><b class="num">${fi.n ?? '…'}</b></div>
+        <div class="r"><span>Último entregue</span><span class="muted">${fi.ultimo ? dmh(nowDe(fi.ultimo)) : '—'}</span></div>
+        <div class="r"><span>Aparelhos que deixaram de aceitar</span><span class="muted">${(fi.gone || []).length}</span></div>
+        ${(fi.erros || []).slice(-5).reverse().map(e => `<div class="r"><span class="late">Erro ${esc(e[1])}<small>${dmh(nowDe(e[0]))} · ${esc(String(e[2] || '').slice(0, 80))}</small></span></div>`).join('')}`}
+      </div></div>
+    </div>`;
 }
 
 /* ---------- Ajustes ---------- */
@@ -1491,6 +1563,7 @@ function vAjustes() {
         <div class="r"><span>Consorciada sem resposta após<small>dias úteis</small></span>${num('respDias', 1, 30)}</div>
         <div class="r"><span>Documento não recebido após<small>dias úteis</small></span>${num('docDias', 1, 30)}</div>
         <div class="r"><span>ND recebida parada após<small>dias úteis</small></span>${num('recDias', 1, 30)}</div>
+        <div class="r"><span>Mostrar valores nas notificações</span><input type="checkbox" class="tg" data-cfgn="notifSemValor" ${c.notifSemValor ? '' : 'checked'}></div>
         <div class="r"><span>Horário dos avisos</span><input type="time" data-cfg="alertaHora" value="${c.alertaHora}"></div>
         <div class="r"><span>Resumo diário<small>dias úteis</small></span><input type="time" data-cfg="diarioHora" value="${c.diarioHora}"></div>
         <div class="r"><span>Resumo semanal</span><select data-cfg="semDia">${SEMANA.map((s, i) => `<option value="${i}" ${+c.semDia === i ? 'selected' : ''}>${s}</option>`).join('')}</select><input type="time" data-cfg="semHora" value="${c.semHora}"></div>
@@ -1514,7 +1587,8 @@ function vAjustes() {
       </div></div>
       ${pode('dados') ? `      <div class="card"><div class="ch"><h2>Relatórios e backup</h2></div><div class="rows">
         <div class="r"><span>Planilha Excel<small>NDs emitidas, recebidas e tarefas</small></span><button class="btn sm" data-act="exportarXlsx">Exportar</button></div>
-        <div class="r"><span>Backup em arquivo<small>${S.ultimoBackup ? `último neste aparelho em ${dmy(S.ultimoBackup)}` : 'cópia completa em JSON'}</small></span><button class="btn sm" data-act="exportar">Exportar</button></div>
+        ${souAdm() ? `<div class="r"><span>Backup em arquivo<small>${S.ultimoBackup ? `último neste aparelho em ${dmy(S.ultimoBackup)}` : 'cópia completa em JSON'}</small></span><button class="btn sm" data-act="exportar">Exportar</button></div>
+        <div class="r"><span>Backup automático semanal<small>${temPasta() ? (cfg().ultAuto ? `último em ${dmy(cfg().ultAuto)}` : 'escolha a pasta neste computador') : 'só no Chrome ou Edge do computador'}</small></span>${temPasta() ? `<button class="btn sm" data-act="backupPasta">Escolher pasta</button>` : ''}</div>` : ''}
       </div></div>` : ''}
       <div class="card"><div class="ch"><h2>Sua conta</h2></div><div class="rows">
         <div class="r"><span style="display:flex;align-items:center;gap:10px">${avatar(u.id)}<span>${esc(u.nome)}<small>${esc(u.login)} · ${esc(cg ? cg.nome : '')}</small></span></span><button class="btn sm" data-act="sair">${ico('out')}Sair</button></div>
@@ -1538,6 +1612,7 @@ function openSheet(html, onMount) {
 }
 function closeSheet() {
   const b = $('.backdrop'), s = $('.sheet'); if (!s) return;
+  if (typeof CH !== 'undefined' && !$('#chPessoas')) CH.ndPendente = null;
   b.classList.remove('show'); s.classList.remove('show');
   REDRAW = null;
   clearTimeout(FECHANDO); FECHANDO = setTimeout(() => { if (!$('.sheet.show')) $('#layer').innerHTML = ''; }, 230);
@@ -1834,6 +1909,8 @@ function formUser(id) {
     ${!UF.novo && !souEu ? `<div class="actions" style="margin-top:8px">
       ${UF.removido ? `<button class="btn" data-act="reativarUser" data-id="${UF.id}">Reativar</button>` : `<button class="btn danger" data-act="removerUser" data-id="${UF.id}">Remover acesso</button>`}
       ${UF.aprovado && !UF.removido ? `<button class="btn" data-act="reaprovar" data-id="${UF.id}">Exigir nova aprovação</button>` : ''}</div>` : ''}
+    ${!UF.novo ? (() => { const l = S.aparelhos.filter(a => a.uid === UF.id && !a.fora).sort((a, b) => (b.em || '').localeCompare(a.em || ''));
+      return l.length ? `<h4>Aparelhos conectados</h4><div class="lst">${l.map(a => `<div class="r"><span>${esc(a.nome)}${a.id === localStorage.getItem(KEY_DEV) ? ' (este)' : ''}<small>último uso ${relativo(a.em)}</small></span>${a.id !== localStorage.getItem(KEY_DEV) ? `<button class="btn sm danger" data-act="desconectar" data-id="${a.id}">Desconectar</button>` : ''}</div>`).join('')}</div>` : ''; })() : ''}
     ${!UF.novo ? `<p class="hint" style="margin-top:12px">Criado em ${dmy(UF.criado)}${UF.removido ? ' · acesso removido' : ''}</p>` : ''}`, UF.novo ? foco('ufNome') : null);
 }
 let CG = null;
@@ -1924,7 +2001,7 @@ async function inscrever(pedir) {
   const ex = S.subs.find(x => x.ep === j.endpoint);
   if (ex && ex.uid !== EU.uid) { ex.uid = EU.uid; mudou = true; }
   if (!ex) {
-    S.subs.push({ id: uid(), uid: EU.uid, ep: j.endpoint, p256dh: j.keys.p256dh, auth: j.keys.auth, nome: `${nomeAparelho()} de ${primeiro(EU.uid)}`, desde: nowStr() });
+    S.subs.push({ id: uid(), uid: EU.uid, ep: j.endpoint, p256dh: j.keys.p256dh, auth: j.keys.auth, nome: `${nomeAparelho()} de ${primeiro(EU.uid)}`, desde: nowStr(), dev: meuAparelho() });
     mudou = true;
   }
   localStorage.setItem(MEU_EP, j.endpoint);
@@ -2032,7 +2109,7 @@ function filaPlana() {
     const x = al.x, num = x.num || '';
     out.push({ tipo: 'aprov', k: `ap-${ref}-${orig}`, at, ev, msg: {
       title: `${troca ? 'ND aprovada corrigida' : 'Nova ND aprovada'} · ${obraNome(o)}`,
-      body: `Empresa: ${empNome(o, al.emp)} · ${num ? 'ND ' + num + ' · ' : ''}competência ${mesCurto(al.comp)}${x.valor != null ? ' · ' + brl(x.valor) : ''}. PDF na Status.`,
+      body: `Empresa: ${empNome(o, al.emp)} · ${num ? 'ND ' + num + ' · ' : ''}competência ${mesCurto(al.comp)}${x.valor != null && !cfg().notifSemValor ? ' · ' + brl(x.valor) : ''}. PDF na Status.`,
       tag: 'aprov-' + ref, url: ref.startsWith('nd:') ? `./?nd=${ref.slice(3)}` : ref.startsWith('rec:') ? `./?rec=${ref.slice(4)}` : './' } });
   }
   for (const { t, n, it } of tarefasAbertas()) if (t.data)
@@ -2155,7 +2232,9 @@ async function baixarExcel() {
 
 /* ---------- backup ---------- */
 async function exportar() {
-  const { del, subs, sis, pedidos, acessos, ...limpo } = S;
+  if (!souAdm()) { toast('Só o administrador faz backup'); return; }
+  const { del, subs, sis, pedidos, acessos, aparelhos, ...limpo } = S;
+  try { toast('Juntando as mensagens do chat…'); limpo.chatMsgs = await coletarChat(); } catch (e) { toast('Backup sem as mensagens do chat (sem conexão)'); }
   const nome = `nds-backup-${todayStr()}.json`;
   const blob = new Blob([JSON.stringify(limpo, null, 2)], { type: 'application/json' });
   const file = new File([blob], nome, { type: 'application/json' });
@@ -2578,7 +2657,7 @@ async function subirArquivo(file, ref) {
 }
 
 /* ---------- leitura do PDF da ND (valor, competência, obra) ---------- */
-const PDFJS = 'https://cdn.jsdelivr.net/npm/pdfjs-dist@4.10.38/build/';
+const PDFJS = new URL('./', location.href).href; // leitor de PDF guardado no próprio site (pdf.js 4.10.38)
 let _pdfjs = null;
 async function carregarPdfjs() {
   if (!_pdfjs) { const lib = await import(PDFJS + 'pdf.min.mjs'); lib.GlobalWorkerOptions.workerSrc = PDFJS + 'pdf.worker.min.mjs'; _pdfjs = lib; }
@@ -2688,9 +2767,26 @@ async function removerArquivo(id) {
   const a = S.anexos.find(x => x.id === id); if (!a) return;
   S.anexos = S.anexos.filter(x => x.id !== id); CACHE_ARQ.delete(id);
   const [tipo, rid] = a.ref.split(':');
+  paraLixeira(`PDF ${a.nome}`, { anexos: [a] });
   reg(`removeu o arquivo ${a.nome}`, tipo === 'nd' ? rid : undefined);
   save(); render();
-  for (const p of a.partes) { try { const g = await api('GET', null, p); await api('PUT', { baseVer: g.status === 200 ? g.j.ver : 0, blob: 'p1.' }, p); } catch (e) {} }
+}
+/* lixeira: o que foi excluído fica 30 dias e pode voltar. Os PDFs só saem do servidor quando a lixeira esvazia. */
+const nowDe = ms => { const d = new Date(ms); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`; };
+function paraLixeira(nome, dados) { S.lixeira.push({ id: uid(), nome, em: Date.now(), por: EU ? EU.uid : '', dados: structuredClone(dados) }); }
+async function liberarPartesPdf(a) { for (const p of a.partes || []) { try { const g = await api('GET', null, p); await api('PUT', { baseVer: g.status === 200 ? g.j.ver : 0, blob: 'p1.' }, p); } catch (e) {} } }
+function podarLixeira() {
+  const lim = Date.now() - 30 * 864e5, velhos = S.lixeira.filter(x => x.em < lim); if (!velhos.length) return;
+  S.lixeira = S.lixeira.filter(x => x.em >= lim);
+  for (const v of velhos) for (const a of (v.dados.anexos || [])) if (!S.anexos.some(x => x.id === a.id)) liberarPartesPdf(a);
+  save();
+}
+function restaurarLixo(id) {
+  const x = S.lixeira.find(y => y.id === id); if (!x) return;
+  const add = (col, arr) => { for (const it of arr || []) if (!S[col].some(y => y.id === it.id)) S[col].push(structuredClone(it)); };
+  for (const col of ['obras', 'nds', 'recs', 'grade', 'anexos']) add(col, x.dados[col]);
+  S.lixeira = S.lixeira.filter(y => y.id !== id);
+  reg(`restaurou da lixeira: ${x.nome}`); save(); render(); toast('Restaurado');
 }
 /* quando a ND passa a existir no app, o registro manual daquele mês vira parte dela */
 function adotarGrade(oid, emp, comp, alvo, ref) {
@@ -2770,7 +2866,9 @@ const A2 = {
   },
   excluirCel: () => confirmar('Apagar este registro manual? Os arquivos anexados a ele também saem.', 'Apagar', () => {
     const { oid, emp, comp } = CEL, id = gradeId(oid, emp, comp);
-    for (const a of S.anexos.filter(x => x.ref === 'g:' + id)) removerArquivo(a.id);
+    const g = S.grade.find(x => x.id === id), anx = S.anexos.filter(x => x.ref === 'g:' + id), o = obra(oid);
+    if (g) paraLixeira(`${obraNome(o)} · ${empNome(o, emp)} · ${mesCurto(comp)} (registro manual)`, { grade: [g], anexos: anx });
+    S.anexos = S.anexos.filter(x => x.ref !== 'g:' + id);
     S.grade = S.grade.filter(x => x.id !== id); save(); closeSheet(); render();
   }),
   celCriarND: () => { const { oid, comp } = CEL; formND(oid, comp); },
@@ -2846,7 +2944,8 @@ const A = {
     const refs = new Set([...nds.map(n => 'nd:' + n.id), ...recs.map(r => 'rec:' + r.id), ...gr.map(g => 'g:' + g.id)]), anx = S.anexos.filter(a => refs.has(a.ref));
     const junto = [nds.length && plural(nds.length, 'ND emitida', 'NDs emitidas'), recs.length && plural(recs.length, 'ND recebida', 'NDs recebidas'),
       gr.length && plural(gr.length, 'mês do histórico', 'meses do histórico'), anx.length && plural(anx.length, 'PDF anexado', 'PDFs anexados')].filter(Boolean);
-    confirmar(`Excluir a ${obraNome(O)}?${junto.length ? ` Saem junto: ${junto.join(', ')}.` : ''} Não dá para desfazer pelo app. Se quiser guardar, exporte um backup antes.`, 'Excluir', () => {
+    confirmar(`Excluir a ${obraNome(O)}?${junto.length ? ` Saem junto: ${junto.join(', ')}.` : ''} Fica 30 dias na lixeira.`, 'Excluir', () => {
+      paraLixeira(`${obraNome(O)} com tudo dela`, { obras: S.obras.filter(o => o.id === oid), nds, recs, grade: gr, anexos: anx });
       S.obras = S.obras.filter(o => o.id !== oid); S.nds = S.nds.filter(n => n.obra !== oid); S.recs = S.recs.filter(r => r.obra !== oid);
       S.grade = S.grade.filter(g => g.obra !== oid); S.anexos = S.anexos.filter(a => !refs.has(a.ref));
       reg(`excluiu a obra ${O.num}${junto.length ? ' (' + junto.join(', ') + ')' : ''}`);
@@ -2887,9 +2986,11 @@ const A = {
   excluirND: () => {
     const n = nd(N.id); if (!n) return;
     confirmar(`Excluir a ${ndTitulo(n)} (${mesCurto(n.comp)}) com todo o histórico e anotações?`, 'Excluir', () => {
-      S.nds = S.nds.filter(x => x.id !== n.id); reg(`excluiu a ${ndTitulo(n)} (${mesCurto(n.comp)})`);
+      const anx = S.anexos.filter(a => a.ref === 'nd:' + n.id);
+      paraLixeira(`${ndTitulo(n)} (${mesCurto(n.comp)})`, { nds: [n], anexos: anx });
+      S.nds = S.nds.filter(x => x.id !== n.id); S.anexos = S.anexos.filter(a => a.ref !== 'nd:' + n.id); reg(`excluiu a ${ndTitulo(n)} (${mesCurto(n.comp)})`);
       save(); closeSheet(); ui.view = null; render();
-      toastAcao('ND excluída', 'Desfazer', () => { S.nds.push(n); save(); render(); });
+      toastAcao('ND excluída', 'Desfazer', () => { const x = S.lixeira.find(y => y.dados.nds && y.dados.nds[0] && y.dados.nds[0].id === n.id); if (x) restaurarLixo(x.id); });
     });
   },
   irEtapa: id => { const [nid, eid] = partes(id); irEtapa(nid, eid); },
@@ -3154,6 +3255,24 @@ const A = {
     catch (e) { ocupado('tsBtn'); if (e.message === 'pk') formPK(async () => { await trocarSenha(a); fim(); }); else toast(e.message || 'Não consegui trocar a senha'); }
   },
   formSenhaAdm: () => formSenhaAdm(),
+  ativFiltro: v => { ui.soAcessos = !!v; render(); },
+  backupPasta: async () => {
+    try { const h = await showDirectoryPicker({ id: 'nds-backup', mode: 'readwrite' }); await idb('readwrite', st => st.put(h, 'pastaBackup')); toast('Fazendo o primeiro backup…'); if (await backupAutomatico(true)) toast(`Backup gravado na pasta ${h.name}`); }
+    catch (e) { if (e.name !== 'AbortError') toast('Não consegui usar essa pasta'); }
+  },
+  backupPermitir: async () => {
+    const h = await pastaBackup(); if (!h) return;
+    if ((await h.requestPermission({ mode: 'readwrite' })) === 'granted') { ui.backupPerm = false; if (await backupAutomatico(true)) toast('Backup gravado'); } else toast('Sem permissão, o backup não foi gravado');
+  },
+  restaurarLixo: id => restaurarLixo(id),
+  desconectar: id => {
+    const a = S.aparelhos.find(x => x.id === id); if (!a) return;
+    confirmar(`Desconectar ${a.nome} de ${nomeU(a.uid)}? O aparelho sai do app na próxima vez que sincronizar. Para impedir que entre de novo, troque a senha do cargo.`, 'Desconectar', () => {
+      a.fora = nowStr(); S.subs = S.subs.filter(x => x.dev !== id);
+      regAcesso(`desconectou ${a.nome} de ${nomeU(a.uid)}`); save(); closeSheet(); render(); toast('Aparelho desconectado');
+    });
+  },
+  admFila: async () => { try { const r = await fetch(`${SYNC_URL}/a/${SY.id}`, { cache: 'no-store', headers: { Authorization: 'Bearer ' + SY.tok } }); ui.filaInfo = await r.json(); } catch (e) { ui.filaInfo = { erro: 1 }; } render(); },
   senhaCargo: id => { if (!ADMK) { toast('Desbloqueie a administração primeiro'); return; } formSenhaCargo(id); },
   salvarSenhaCargo: async () => {
     const a = val('scNova'), b = val('scNova2'), adm = $('#scAdm') ? val('scAdm') : null;
@@ -3218,6 +3337,7 @@ const A = {
 
 A.excluirRec.cf = () => {
   const r = S.recs.find(x => x.id === RC.id); S.recs = S.recs.filter(x => x.id !== RC.id);
+  if (r) { const anx = S.anexos.filter(a => a.ref === 'rec:' + r.id); paraLixeira(`ND recebida · ${obraNome(obra(r.obra))}${r.num ? ' · ND ' + r.num : ''} (${mesCurto(r.comp)})`, { recs: [r], anexos: anx }); S.anexos = S.anexos.filter(a => a.ref !== 'rec:' + r.id); }
   if (r) { reg(`excluiu a ND recebida da ${obraNome(obra(r.obra))}${r.num ? ' (ND ' + r.num + ')' : ''}`); }
   save(); closeSheet(); render(); toast('Excluída');
 };
@@ -3248,7 +3368,7 @@ function quandoChat(ms) {
 }
 function chaveChat() {
   let r = S.sis.find(x => x.id === 'chat');
-  if (!r && souAdm()) { r = { id: 'chat', k: b64(crypto.getRandomValues(new Uint8Array(32))) }; S.sis.push(r); save(); }
+  if (!r && souAdm()) { r = { id: 'chat', k: b64(crypto.getRandomValues(new Uint8Array(32))), desde: ymNow() }; S.sis.push(r); save(); }
   return r ? r.k : null;
 }
 async function credChat(nome) {
@@ -3309,7 +3429,9 @@ function conversas() {
   return out.sort((a, b) => ((r[b.id] || {}).t || 0) - ((r[a.id] || {}).t || 0) || a.nome.localeCompare(b.nome, 'pt-BR'));
 }
 const conversa = id => conversas().find(c => c.id === id);
-const naoLida = c => { const r = (CH.resumo || {})[c.id]; return !!(c.minha && r && r.t > (LIDO[c.id] || 0) && r.por !== (EU && EU.uid)); };
+const lidoEm = conv => Math.max(LIDO[conv] || 0, (((CH.resumo || {})[conv] || {}).lidos || {})[EU && EU.uid] || 0);
+const naoLida = c => { const r = (CH.resumo || {})[c.id]; return !!(c.minha && r && r.t > lidoEm(c.id) && r.por !== (EU && EU.uid)); };
+const mencionado = c => { const r = (CH.resumo || {})[c.id]; return naoLida(c) && !!(r.men || []).includes(EU.uid); };
 const nNaoLidas = () => conversas().filter(naoLida).length;
 function podeApagar(c, m) {
   if (!EU || !c) return false;
@@ -3344,20 +3466,29 @@ function msgsDe(conv) {
   return l.sort((a, b) => a.em - b.em);
 }
 /* carrega o mês atual (e o da última mensagem, se for mais antigo) da conversa aberta */
+/* meses que têm mensagem na conversa (o resumo guarda a lista; assim o app não procura meses vazios) */
+const msDe = conv => { const r = (CH.resumo || {})[conv] || {}; return Array.isArray(r.ms) ? [...r.ms].sort() : r.t ? mesesDesde(inicioChat()) : []; };
+const mesAnterior = conv => { const d = CH.desde[conv]; return d ? msDe(conv).filter(ym => ym < d).pop() || null : null; };
 async function carregarConversa(conv, forcar) {
   const r = (CH.resumo || {})[conv] || {}, marca = (r.v || 0) + '|' + (r.t || 0);
   if (!forcar && CH.vistos[conv] === marca) return false;
-  const atual = ymNow(), alvo = new Set(mesesConv(conv).filter(ym => ym >= addM(atual, -1)));
-  alvo.add(atual);
-  if (r.t) alvo.add(ymDe(r.t));
-  if (!CH.desde[conv]) CH.desde[conv] = [...alvo].sort()[0];
+  const ms = msDe(conv), alvo = new Set(ms.slice(-2));
+  for (const ym of mesesConv(conv)) if (ms.includes(ym) && ym >= (ms.slice(-2)[0] || '9')) alvo.add(ym);
   for (const ym of alvo) await lerMes(conv, ym);
-  // se o mês atual está vazio e não há nada carregado, volta até 3 meses procurando
-  if (!msgsDe(conv).length && r.t) for (let i = 1; i <= 3 && !msgsDe(conv).length; i++) { const ym = addM(atual, -i); await lerMes(conv, ym); CH.desde[conv] = ym; }
+  if (!CH.desde[conv] || !alvo.has(CH.desde[conv])) CH.desde[conv] = [...alvo].sort()[0] || null;
   CH.vistos[conv] = marca;
   return true;
 }
-function marcarLida(conv) { const r = (CH.resumo || {})[conv]; if (r && r.t && (LIDO[conv] || 0) < r.t) { LIDO[conv] = r.t; saveLido(); } }
+function marcarLida(conv) {
+  const r = (CH.resumo || {})[conv]; if (!r || !r.t) return;
+  if ((LIDO[conv] || 0) < r.t) { LIDO[conv] = r.t; saveLido(); }
+  // grava no servidor para mostrar "visto" a quem enviou (só quando muda)
+  const c = conversa(conv);
+  if (c && c.minha && ((r.lidos || {})[EU.uid] || 0) < r.t) {
+    const meu = EU.uid, t = r.t; r.lidos = { ...(r.lidos || {}), [meu]: t };
+    credChat('resumo').then(cred => mexerCofre(cred, o => { o = o || {}; const x = o[conv] || {}; if (((x.lidos || {})[meu] || 0) >= t) return false; o[conv] = { ...x, lidos: { ...(x.lidos || {}), [meu]: t } }; return o; })).catch(() => {});
+  }
+}
 
 /* ---------- ciclo: resumo a cada 4 s com o chat aberto, 30 s fora dele ---------- */
 function agendarChat(ms) { clearTimeout(CH.timer); CH.timer = setTimeout(cicloChat, ms ?? (ui.tab === 'chat' && !document.hidden ? 4000 : 30000)); }
@@ -3381,18 +3512,20 @@ async function cicloChat() {
 
 /* ---------- envio ---------- */
 async function tocarResumo(conv, campos) {
-  await mexerCofre(await credChat('resumo'), o => { o = o || {}; o[conv] = { ...(o[conv] || {}), ...campos, v: Date.now() }; return o; });
+  const { ym, ...resto } = campos;
+  await mexerCofre(await credChat('resumo'), o => { o = o || {}; const x = o[conv] || {}; o[conv] = { ...x, ...resto, v: Date.now(), ...(ym ? { ms: [...new Set([...(x.ms || []), ym])].sort() } : {}) }; return o; });
 }
-const previa = m => m.txt ? m.txt.replace(/\s+/g, ' ').slice(0, 80) : m.arq ? 'Arquivo: ' + m.arq.nome : '';
-async function enviarMsg(c, txt, arq) {
-  const m = { id: uid(), por: EU.uid, em: Date.now(), ...(txt ? { txt } : {}), ...(arq ? { arq } : {}) };
+const previa = m => m.txt ? m.txt.replace(/\s+/g, ' ').slice(0, 80) : m.arq ? 'Arquivo: ' + m.arq.nome : m.nd ? m.nd.t : '';
+async function enviarMsg(c, txt, arq, extra = {}) {
+  const m = { id: uid(), por: EU.uid, em: Date.now(), ...(txt ? { txt } : {}), ...(arq ? { arq } : {}), ...extra };
+  if (txt) { const men = c.membros.filter(id => id !== EU.uid && txt.includes('@' + nomeU(id))); if (men.length) m.men = men; }
   CH.pend.push({ conv: c.id, m }); redesenharChat(true, true);
   try {
     if (c.tipo === 'dm' && !S.chats.some(x => x.id === c.id)) { S.chats.push({ id: c.id, tipo: 'dm', membros: [...c.membros].sort(), em: nowStr() }); save(); }
     const ym = ymDe(m.em);
     const r = await mexerCofre(await credChat('m|' + c.id + '|' + ym), o => { o = o || { l: [] }; if (!o.l.some(x => x.id === m.id)) o.l.push(m); return o; });
     CH.msgs.set(c.id + '|' + ym, r.obj.l);
-    await tocarResumo(c.id, { t: m.em, por: m.por, p: previa(m) });
+    await tocarResumo(c.id, { t: m.em, por: m.por, p: previa(m), men: m.men || [], ym });
     LIDO[c.id] = m.em; saveLido();
     CH.pend = CH.pend.filter(p => p.m.id !== m.id);
     notificarChat(c, m).catch(() => {});
@@ -3413,10 +3546,13 @@ async function notificarChat(c, m) {
   const subs = (S.subs || []).filter(x => dest.includes(x.uid));
   if (!subs.length) return;
   const titulo = c.tipo === 'dm' ? nomeU(EU.uid) : `${c.nome} · ${primeiro(EU.uid)}`;
-  const corpo = m.txt ? m.txt.slice(0, 160) : 'Enviou o arquivo ' + m.arq.nome;
-  const msg = { title: titulo, body: corpo, tag: 'chat-' + c.id, url: './?chat=' + encodeURIComponent(c.id) };
+  const corpo = m.txt ? m.txt.slice(0, 160) : m.arq ? 'Enviou o arquivo ' + m.arq.nome : m.nd ? 'Enviou ' + m.nd.t : '';
   const items = [];
-  for (const x of subs) items.push({ k: 'chat|' + m.id + '|' + x.id, at: Date.now(), ep: x.ep, b: await selar(x, msg) });
+  for (const x of subs) {
+    const men = (m.men || []).includes(x.uid);
+    const msg = { title: men ? `${nomeU(EU.uid)} mencionou você${c.tipo !== 'dm' ? ' · ' + c.nome : ''}` : titulo, body: corpo, tag: 'chat-' + c.id, url: './?chat=' + encodeURIComponent(c.id) };
+    items.push({ k: 'chat|' + m.id + '|' + x.id, at: Date.now(), ep: x.ep, b: await selar(x, msg) });
+  }
   await fetch(`${SYNC_URL}/a/${SY.id}`, { method: 'PUT', cache: 'no-store', headers: { Authorization: 'Bearer ' + SY.tok, 'Content-Type': 'application/json' }, body: JSON.stringify({ chat: true, items }) });
 }
 async function editarMsg(c, m, txt) {
@@ -3463,24 +3599,36 @@ function subConv(c) {
 function htmlLista() {
   const l = conversas(), r = CH.resumo || {};
   const grupo = (t, arr) => arr.length ? `<div class="chsec">${t}</div>` + arr.map(c => { const x = r[c.id] || {}, nl = naoLida(c);
-    return `<button class="chi ${CH.aberto === c.id ? 'on' : ''} ${nl ? 'nl' : ''}" data-act="chatAbrir" data-id="${esc(c.id)}">${icoConv(c)}<span class="cht"><b>${esc(c.nome)}</b><small>${x.p ? (x.por && x.por !== EU.uid && c.tipo !== 'dm' ? esc(primeiro(x.por)) + ': ' : x.por === EU.uid ? 'Você: ' : '') + esc(x.p) : esc(subConv(c))}</small></span><span class="chq">${quandoChat(x.t)}${nl ? '<i></i>' : ''}</span></button>`; }).join('') : '';
+    return `<button class="chi ${CH.aberto === c.id ? 'on' : ''} ${nl ? 'nl' : ''}" data-act="chatAbrir" data-id="${esc(c.id)}">${icoConv(c)}<span class="cht"><b>${esc(c.nome)}</b><small>${x.p ? (x.por && x.por !== EU.uid && c.tipo !== 'dm' ? esc(primeiro(x.por)) + ': ' : x.por === EU.uid ? 'Você: ' : '') + esc(x.p) : esc(subConv(c))}</small></span><span class="chq">${quandoChat(x.t)}${mencionado(c) ? '<em>@</em>' : nl ? '<i></i>' : ''}</span></button>`; }).join('') : '';
   return `${grupo('Setores', l.filter(c => c.tipo === 'setor'))}${grupo('Grupos', l.filter(c => c.tipo === 'grupo'))}${grupo('Conversas', l.filter(c => c.tipo === 'dm'))}`;
 }
+const marcarMen = (txt, c) => { let h = esc(txt); for (const id of c.membros) { const nm = esc('@' + nomeU(id)); h = h.split(nm).join(`<b class="chmen">${nm}</b>`); } return h; };
+function vistoPor(c, m) {
+  const lidos = (((CH.resumo || {})[c.id] || {}).lidos) || {};
+  const quem = c.membros.filter(id => id !== EU.uid && (lidos[id] || 0) >= m.em);
+  if (!quem.length) return '';
+  return c.tipo === 'dm' ? 'visto' : `<span title="${esc(quem.map(nomeU).join(', '))}">visto por ${quem.length}</span>`;
+}
 function htmlMsgs(c) {
-  const l = msgsDe(c.id);
-  let html = CH.desde[c.id] ? `<div class="chmais"><button class="btn sm ghost" data-act="chatAntes">Mensagens de ${mesAno(addM(CH.desde[c.id], -1))}</button></div>` : '';
+  const q = CH.busca && CH.busca.conv === c.id ? norm(CH.busca.q) : '';
+  let l = msgsDe(c.id);
+  if (q) { l = l.filter(m => norm((m.txt || '') + ' ' + (m.arq ? m.arq.nome : '') + ' ' + (m.nd ? m.nd.t : '')).includes(q)); if (!l.length) return `<div class="empty">Nada encontrado.</div>`; }
+  const minhaUlt = [...l].reverse().find(m => m.por === EU.uid && !m.pend);
+  const antes = mesAnterior(c.id);
+  let html = antes && !q ? `<div class="chmais"><button class="btn sm ghost" data-act="chatAntes">Mensagens de ${mesAno(antes)}</button></div>` : '';
   if (!l.length) return html + `<div class="empty">Nenhuma mensagem.</div>`;
   let dia = '', ant = null;
   for (const m of l) {
     const d = diaDe(m.em);
     if (d !== dia) { dia = d; ant = null; html += `<div class="chdia"><span>${d === todayStr() ? 'Hoje' : d === addD(todayStr(), -1) ? 'Ontem' : `${SEMANA[dow(d)]}, ${dmy(d)}`}</span></div>`; }
     const meu = m.por === EU.uid, junto = ant && ant.por === m.por && m.em - ant.em < 5 * 60e3;
-    const acoes = [meu && m.txt && !m.pend ? `<button data-act="chatEditar" data-id="${m.id}">Editar</button>` : '', podeApagar(c, m) && !m.pend ? `<button data-act="chatApagar" data-id="${m.id}">Apagar</button>` : ''].join('');
+    const acoes = [!m.pend ? `<button data-act="chatResponder" data-id="${m.id}">Responder</button>` : '', meu && m.txt && !m.pend ? `<button data-act="chatEditar" data-id="${m.id}">Editar</button>` : '', podeApagar(c, m) && !m.pend ? `<button data-act="chatApagar" data-id="${m.id}">Apagar</button>` : ''].join('');
+    const img = m.arq && /^image\//.test(m.arq.tipo || '') && m.arq.tam < 15e6;
     const p = m.pend ? CH.pend.find(x => x.m.id === m.id) : null;
     html += `<div class="chm ${meu ? 'eu' : ''} ${junto ? 'junto' : ''} ${m.pend ? 'pend' : ''}" ${p && p.erro ? `data-act="chatReenviar" data-id="${m.id}"` : ''}>
       ${!meu && !junto ? `<div class="chau">${avatar(m.por, 'sm')}<b>${esc(nomeU(m.por))}</b></div>` : ''}
-      <div class="chb">${m.txt ? `<div class="chtx">${esc(m.txt)}</div>` : ''}${m.arq ? `<button class="charq" data-act="chatArq" data-id="${m.id}"><span class="ai">${esc((m.arq.nome.split('.').pop() || 'arq').slice(0, 4).toUpperCase())}</span><span class="an"><b>${esc(m.arq.nome)}</b><small>${tamTxt(m.arq.tam)}</small></span>${ico('download')}</button>` : ''}
-      <div class="chmeta">${m.ed ? 'editada · ' : ''}${p ? (p.erro ? 'não enviada · tocar para tentar de novo' : 'enviando…') : horaDe(m.em)}${acoes ? `<span class="chac">${acoes}</span>` : ''}</div></div></div>`;
+      <div class="chb" id="m-${m.id}">${m.re ? `<button class="chre" data-act="chatIrMsg" data-id="${m.re.id}"><b>${esc(nomeU(m.re.por))}</b>${esc(m.re.p)}</button>` : ''}${m.nd ? `<button class="chnd" data-act="chatAbrirND" data-id="${m.nd.id}">${ico('doc')}<span>${esc(m.nd.t)}</span></button>` : ''}${m.txt ? `<div class="chtx">${marcarMen(m.txt, c)}</div>` : ''}${img ? `<button class="chimg" data-act="chatArq" data-id="${m.id}"><img data-img="${m.id}" alt="${esc(m.arq.nome)}"></button>` : ''}${m.arq && !img ? `<button class="charq" data-act="chatArq" data-id="${m.id}"><span class="ai">${esc((m.arq.nome.split('.').pop() || 'arq').slice(0, 4).toUpperCase())}</span><span class="an"><b>${esc(m.arq.nome)}</b><small>${tamTxt(m.arq.tam)}</small></span>${ico('download')}</button>` : ''}
+      <div class="chmeta">${m.ed ? 'editada · ' : ''}${p ? (p.erro ? 'não enviada · tocar para tentar de novo' : 'enviando…') : horaDe(m.em)}${minhaUlt && m.id === minhaUlt.id ? (v => v ? ' · ' + v : '')(vistoPor(c, m)) : ''}${acoes ? `<span class="chac">${acoes}</span>` : ''}</div></div></div>`;
     ant = m;
   }
   if (CH.subindo != null) html += `<div class="chm eu pend"><div class="chb"><div class="chmeta">Enviando arquivo ${CH.subindo}%</div></div></div>`;
@@ -3494,9 +3642,13 @@ function vChat() {
       ${podeCriarGrupo() ? `<button class="btn sm" data-act="chatNovoGrupo" title="Novo grupo">${ico('users')}Grupo</button>` : ''}<button class="btn sm pri" data-act="chatNova" title="Nova conversa">${ico('plus')}Conversa</button></div>
       <div class="chll" id="chatLista">${htmlLista()}</div></div>`;
   const conv = c ? `<div class="chc"><div class="chch"><button class="btn ghost sm chvolta" data-act="chatVoltar" aria-label="Voltar">${ico('left')}</button>${icoConv(c)}<div class="cht"><b>${esc(c.nome)}</b><small>${esc(subConv(c))}${!c.minha ? ' · você vê como administrador' : ''}</small></div><div class="sp"></div>
+        <button class="btn sm ghost" data-act="chatBusca" aria-label="Buscar nesta conversa" title="Buscar nesta conversa">${ico('search')}</button>
         ${c.tipo === 'grupo' && (souAdm() || c.g.por === EU.uid) ? `<button class="btn sm ghost" data-act="chatEditGrupo" data-id="${esc(c.id)}">Editar grupo</button>` : ''}</div>
+      ${CH.busca && CH.busca.conv === c.id ? `<div class="chbusca"><input id="chatBuscaTxt" placeholder="Buscar nesta conversa" value="${esc(CH.busca.q)}" autocomplete="off"><button class="btn sm ghost" data-act="chatBuscaFechar" aria-label="Fechar busca">${ico('x')}</button></div>` : ''}
       <div class="chms" id="chatMsgs">${htmlMsgs(c)}</div>
       ${CH.erro ? `<div class="cherr">Sem conexão com o chat. Tentando de novo…</div>` : ''}
+      ${CH.resp && CH.resp.conv === c.id ? `<div class="chresp"><span><b>Respondendo a ${esc(nomeU(CH.resp.por))}</b>${esc(CH.resp.p)}</span><button class="btn sm ghost" data-act="chatRespCancelar" aria-label="Cancelar resposta">${ico('x')}</button></div>` : ''}
+      <div class="chsug" id="chatSug" hidden></div>
       <div class="chcomp"><button class="btn ghost" data-act="chatAnexar" aria-label="Anexar arquivo" title="Anexar arquivo" ${CH.subindo != null ? 'disabled' : ''}>${ico('clip')}</button>
         <textarea id="chatTxt" rows="1" placeholder="Mensagem para ${esc(c.nome)}">${esc(ui.chatRasc && ui.chatRasc[c.id] || '')}</textarea>
         <button class="btn pri" data-act="chatEnviar" aria-label="Enviar">${ico('send')}</button><input type="file" id="fileChat" hidden></div></div>`
@@ -3517,9 +3669,27 @@ function desenharMsgs(rolar) {
   const noFim = box.scrollHeight - box.scrollTop - box.clientHeight < 60;
   box.innerHTML = htmlMsgs(c);
   if (rolar || noFim) box.scrollTop = box.scrollHeight;
+  carregarImagens();
+}
+const URL_IMG = new Map();
+async function carregarImagens() {
+  const c = CH.aberto && conversa(CH.aberto); if (!c) return;
+  for (const el of document.querySelectorAll('#chatMsgs img[data-img]')) {
+    const id = el.dataset.img;
+    if (URL_IMG.has(id)) { el.src = URL_IMG.get(id); continue; }
+    const m = msgsDe(c.id).find(x => x.id === id); if (!m || !m.arq) continue;
+    URL_IMG.set(id, '');
+    try {
+      const blob = await baixarArquivo({ id: 'chat-' + m.id, ...m.arq }), u = URL.createObjectURL(blob); URL_IMG.set(id, u);
+      const box = $('#chatMsgs'), fim = box && box.scrollHeight - box.scrollTop - box.clientHeight < 60;
+      for (const e of document.querySelectorAll(`#chatMsgs img[data-img="${id}"]`)) e.src = u;
+      if (fim) setTimeout(() => { const b = $('#chatMsgs'); if (b) b.scrollTop = b.scrollHeight; }, 50);
+    } catch (e) { URL_IMG.delete(id); }
+  }
 }
 function posRenderChat() {
   const box = $('#chatMsgs'); if (box) box.scrollTop = box.scrollHeight;
+  carregarImagens();
   const t = $('#chatTxt'); if (t) ajustarTxt(t);
 }
 function ajustarTxt(t) { t.style.height = 'auto'; t.style.height = Math.min(160, t.scrollHeight + 2) + 'px'; }
@@ -3529,6 +3699,33 @@ async function abrirConversa(id) {
   if (innerWidth > 860) $('#chatTxt')?.focus();
   try { if (await carregarConversa(id)) desenharMsgs(true); marcarLida(id); redesenharChat(false); CH.erro = false; }
   catch (e) { CH.erro = true; redesenharChat(false); }
+}
+
+/* ---------- backup do chat: conversas de setor e grupos (as individuais ficam de fora, ninguém além das duas pessoas vê) ---------- */
+function mesesDesde(ym0) { const l = []; for (let ym = ym0; ym <= ymNow() && l.length < 240; ym = addM(ym, 1)) l.push(ym); return l; }
+const inicioChat = () => ((S.sis.find(x => x.id === 'chat') || {}).desde) || '2026-12';
+async function coletarChat() {
+  if (!chatAtivo()) return null;
+  const out = {};
+  if (CH.resumo === null) await lerResumo();
+  for (const c of conversas().filter(c => c.tipo !== 'dm')) for (const ym of msDe(c.id)) {
+    const g = await api('GET', null, await credChat('m|' + c.id + '|' + ym));
+    if (g.status !== 200) continue;
+    const o = await decifrar(g.j.blob, await credChat('m|' + c.id + '|' + ym));
+    if (o && o.l && o.l.length) out[c.id + '|' + ym] = o.l;
+  }
+  return out;
+}
+async function restaurarChat(dados) {
+  if (!chaveChat()) return 0;
+  let n = 0;
+  for (const [k, l] of Object.entries(dados)) {
+    if (!Array.isArray(l) || !l.length) continue;
+    const i = k.lastIndexOf('|'), conv = k.slice(0, i), ym = k.slice(i + 1);
+    const r = await mexerCofre(await credChat('m|' + conv + '|' + ym), o => { o = o || { l: [] }; const ids = new Set(o.l.map(x => x.id)); const novos = l.filter(x => x && x.id && !ids.has(x.id)); if (!novos.length) return false; n += novos.length; o.l = [...o.l, ...novos].sort((a, b) => a.em - b.em); return o; });
+    if (r.mudou) { const ult = r.obj.l[r.obj.l.length - 1]; await tocarResumo(conv, { t: ult.em, por: ult.por, p: previa(ult), ym }); }
+  }
+  return n;
 }
 
 /* ---------- formulários ---------- */
@@ -3562,17 +3759,52 @@ function formEditarMsg(m) {
 }
 const msgAberta = id => { const c = CH.aberto && conversa(CH.aberto); return c ? { c, m: msgsDe(c.id).find(x => x.id === id) } : {}; };
 
+function formNdNoChat(nid) {
+  const n = nd(nid); if (!n) return;
+  const l = conversas().filter(c => c.minha);
+  openSheet(`${cab('Enviar no chat')}<p class="hint" style="margin-top:-8px">${esc(ndTitulo(n))} · ${mesCurto(n.comp)}</p>
+    <div class="lst">${l.map(c => `<div class="r" data-act="ndChatEnviar" data-id="${esc(nid + '~' + c.id)}" style="cursor:pointer">${icoConv(c)}<span>${esc(c.nome)}<small>${esc(subConv(c))}</small></span></div>`).join('') || '<div class="empty">Nenhuma conversa.</div>'}</div>
+    <button class="btn full" data-act="chatNova">${ico('plus')}Outra pessoa</button>`);
+  CH.ndPendente = nid;
+}
 const A_CHAT = {
   chatAbrir: id => abrirConversa(id),
+  chatResponder: id => { const { c, m } = msgAberta(id); if (!m) return; CH.resp = { conv: c.id, id: m.id, por: m.por, p: previa(m).slice(0, 80) }; render(); posRenderChat(); $('#chatTxt')?.focus(); },
+  chatRespCancelar: () => { CH.resp = null; render(); posRenderChat(); },
+  chatIrMsg: id => { const e = document.getElementById('m-' + id); if (e) { e.scrollIntoView({ block: 'center', behavior: 'smooth' }); e.classList.add('pisca'); setTimeout(() => e.classList.remove('pisca'), 1400); } else toast('Mensagem de um mês que não está carregado'); },
+  chatBusca: async () => {
+    const c = CH.aberto; if (!c) return;
+    if (CH.busca && CH.busca.conv === c) { CH.busca = null; render(); posRenderChat(); return; }
+    CH.busca = { conv: c, q: '' }; render(); $('#chatBuscaTxt')?.focus();
+    // traz todos os meses da conversa para a busca valer para o histórico inteiro
+    try { const ms = msDe(c); for (const ym of ms) if (!CH.msgs.has(c + '|' + ym)) await lerMes(c, ym); if (ms.length) CH.desde[c] = ms[0]; desenharMsgs(); } catch (e) {}
+  },
+  chatBuscaFechar: () => { CH.busca = null; render(); posRenderChat(); },
+  chatSug: id => {
+    const t = $('#chatTxt'); if (!t) return;
+    t.value = t.value.replace(/@([^\s@]*)$/, '@' + nomeU(id) + ' '); ui.chatRasc ??= {}; ui.chatRasc[CH.aberto] = t.value;
+    $('#chatSug').hidden = true; t.focus(); ajustarTxt(t);
+  },
+  chatAbrirND: id => { if (!nd(id)) { toast('Esta ND não existe mais'); return; } if (!pode('nds')) { toast('Seu cargo não tem acesso às NDs'); return; } abrir({ t: 'nd', id }); },
+  ndNoChat: id => formNdNoChat(id),
+  ndChatEnviar: async id => {
+    const [nid, conv] = id.split('~'), n = nd(nid), c = conversa(conv); if (!n || !c) return;
+    closeSheet(); await enviarMsg(c, '', null, { nd: { id: n.id, t: `${ndTitulo(n)} · ${mesCurto(n.comp)}` } }); toast(`Enviada para ${c.nome}`);
+  },
   chatVoltar: () => { CH.aberto = null; render(); },
   chatNova: () => formNovaConversa(),
-  chatDM: id => { closeSheet(); abrirConversa(dmId(EU.uid, id)); },
+  chatDM: async id => {
+    closeSheet(); const conv = dmId(EU.uid, id); await abrirConversa(conv);
+    if (CH.ndPendente) { const n = nd(CH.ndPendente), c = conversa(conv); CH.ndPendente = null; if (n && c) enviarMsg(c, '', null, { nd: { id: n.id, t: `${ndTitulo(n)} · ${mesCurto(n.comp)}` } }); }
+  },
   chatEnviar: () => {
     const c = CH.aberto && conversa(CH.aberto), t = $('#chatTxt'); if (!c || !t) return;
     const txt = t.value.trim(); if (!txt) return;
     if (txt.length > 4000) { toast('Mensagem longa demais'); return; }
     t.value = ''; ajustarTxt(t); if (ui.chatRasc) delete ui.chatRasc[c.id]; t.focus();
-    enviarMsg(c, txt);
+    const re = CH.resp && CH.resp.conv === c.id ? { re: { id: CH.resp.id, por: CH.resp.por, p: CH.resp.p } } : {};
+    if (CH.resp) { CH.resp = null; $('.chresp')?.remove(); }
+    enviarMsg(c, txt, null, re);
   },
   chatReenviar: id => reenviar(id),
   chatAnexar: () => $('#fileChat')?.click(),
@@ -3602,8 +3834,8 @@ const A_CHAT = {
     });
   },
   chatAntes: async () => {
-    const c = CH.aberto; if (!c || !CH.desde[c]) return;
-    const ym = addM(CH.desde[c], -1), box = $('#chatMsgs'), h0 = box ? box.scrollHeight : 0;
+    const c = CH.aberto, ym = c && mesAnterior(c); if (!ym) return;
+    const box = $('#chatMsgs'), h0 = box ? box.scrollHeight : 0;
     try { await lerMes(c, ym); CH.desde[c] = ym; desenharMsgs(); if (box) box.scrollTop = box.scrollHeight - h0; }
     catch (e) { toast('Não consegui carregar'); }
   },
@@ -3736,11 +3968,20 @@ document.addEventListener('change', async e => {
     reg('alterou os ajustes de prazos e avisos');
     save(); render(); toast('Ajuste salvo'); return;
   }
+  if (t.dataset.cfgn) { const c = cfgRef(); c[t.dataset.cfgn] = !t.checked; reg('alterou os ajustes de notificações'); save(); render(); return; }
   if (t.dataset.cfgc) { const c = cfgRef(); c[t.dataset.cfgc] = t.checked; save(); render(); return; }
 });
 document.addEventListener('input', e => {
   if (e.target.id === 'bq') { ui.bq = e.target.value; $('#bres').innerHTML = resultadosBusca(); }
-  if (e.target.id === 'chatTxt') { ui.chatRasc ??= {}; if (CH.aberto) ui.chatRasc[CH.aberto] = e.target.value; ajustarTxt(e.target); }
+  if (e.target.id === 'chatTxt') {
+    ui.chatRasc ??= {}; if (CH.aberto) ui.chatRasc[CH.aberto] = e.target.value; ajustarTxt(e.target);
+    const sug = $('#chatSug'), c = CH.aberto && conversa(CH.aberto), mm = e.target.value.slice(0, e.target.selectionStart).match(/@([^\s@]*)$/);
+    if (sug && c) {
+      const q = mm ? norm(mm[1]) : null, l = q == null ? [] : c.membros.filter(id => id !== EU.uid && norm(nomeU(id)).includes(q)).slice(0, 6);
+      sug.innerHTML = l.map(id => `<button data-act="chatSug" data-id="${id}">${avatar(id, 'sm')}${esc(nomeU(id))}</button>`).join(''); sug.hidden = !l.length;
+    }
+  }
+  if (e.target.id === 'chatBuscaTxt' && CH.busca) { CH.busca.q = e.target.value; desenharMsgs(); }
   if (e.target.id === 'chBusca') { const q = norm(e.target.value); for (const r of document.querySelectorAll('#chPessoas [data-nome]')) r.hidden = !!q && !r.dataset.nome.includes(q); }
 });
 document.addEventListener('keydown', e => {
@@ -3780,7 +4021,7 @@ window.addEventListener('online', () => logado() && sincronizar());
   render();
   if (qrec && logado() && pode('recebidas') && S.recs.some(r => r.id === qrec)) { ui.tab = 'recebidas'; render(); formRec(qrec); }
   if (logado()) {
-    sincronizar(); agendarFila(4000); agendarChat(1500);
+    sincronizar().then(() => { if (souAdm()) { podarLixeira(); setTimeout(() => backupAutomatico().catch(() => {}), 8000); } }); agendarFila(4000); agendarChat(1500);
     if (pushOk() && Notification.permission === 'granted') inscrever(false).catch(() => {});
   }
   setInterval(() => { if (!document.hidden && logado()) sincronizar(); }, 45000);
