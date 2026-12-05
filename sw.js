@@ -1,6 +1,6 @@
 // Guarda os arquivos do app para funcionar sem internet.
 // Sempre tenta a versão mais nova primeiro; se estiver offline, usa a guardada.
-const CACHE = 'nds2-v26';
+const CACHE = 'nds2-v27';
 const FILES = ['./', './index.html', './app.js', './manifest.json', './icon-192.png', './icon-512.png', './apple-touch-icon.png', './logo-claro.png'];
 
 self.addEventListener('install', e => {

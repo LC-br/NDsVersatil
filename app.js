@@ -2,7 +2,7 @@
 /* =========================================================
    NDs · Versátil — versão 2 (multiusuário)
    ========================================================= */
-const VERSAO = '2.6';
+const VERSAO = '2.7';
 const KEY = 'nds2.dados', KEY_SYNC = 'nds2.sync', KEY_EU = 'nds2.eu', KEY_DIR = 'nds2.dirOk', KEY_PIN = 'nds2.admPub';
 const SALT = 'versatil-nds-v2', SALT_V1 = 'versatil-nds-v1';
 const SYNC_URL = 'https://caderno-sync.lc-br.workers.dev';
@@ -536,8 +536,8 @@ const idb = (modo, fn) => new Promise((ok, erro) => {
   rq.onsuccess = () => { const tx = rq.result.transaction('k', modo), st = tx.objectStore('k'), r = fn(st); tx.oncomplete = () => ok(r && r.result); tx.onerror = () => erro(tx.error); };
 });
 async function lembrarAdm() { try { await idb('readwrite', st => st.put(ADMK, 'adm')); } catch (e) {} }
-async function recuperarAdm() { try { ADMK = (await idb('readonly', st => st.get('adm'))) || null; } catch (e) { ADMK = null; } }
-async function esquecerAdm() { ADMK = null; try { await idb('readwrite', st => st.delete('adm')); } catch (e) {} }
+async function recuperarAdm() { try { ADMK = (await idb('readonly', st => st.get('adm'))) || null; } catch (e) { ADMK = null; } try { PK = (await idb('readonly', st => st.get('pk'))) || null; } catch (e) { PK = null; } }
+async function esquecerAdm() { ADMK = null; PK = null; try { await idb('readwrite', st => st.delete('adm')); await idb('readwrite', st => st.delete('pk')); } catch (e) {} }
 async function desbloquearAdm(senha) {
   const rec = S.sis.find(x => x.id === 'adm'); if (!rec) throw new Error('sem adm');
   const k = await aesDeSenha(senha, rec.priv.salt);
@@ -547,6 +547,7 @@ async function desbloquearAdm(senha) {
   const teste = enc.encode('nds2'), sig = await crypto.subtle.sign(ASSIN, priv, teste), pub = await chavePublica();
   if (!pub || !(await crypto.subtle.verify(ASSIN, pub, sig, teste))) throw new Error('par inválido');
   ADMK = priv; await lembrarAdm();
+  try { await abrirPortas(senha); } catch (e) {}
 }
 async function novaChaveAdm(senha) {
   const kp = await crypto.subtle.generateKey(ECDSA, true, ['sign', 'verify']);
@@ -556,6 +557,129 @@ async function novaChaveAdm(senha) {
   const ct = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, await aesDeSenha(senha, salt), enc.encode(JSON.stringify(jwk))));
   ADMK = await crypto.subtle.importKey('jwk', jwk, ECDSA, false, ['sign']);
   return { id: 'adm', pub, priv: { salt, iv: b64(iv), ct: b64(ct) } };
+}
+
+/* ---------- senhas por cargo ----------
+   Cada cargo tem uma "porta": um cofre pequeno no servidor, aberto pela senha do cargo, que guarda a chave dos dados.
+   A chave dos dados é aleatória (não sai de nenhuma senha). As chaves das portas ficam num registro cifrado
+   com a senha de administrador, para que só ele consiga regravar as portas quando a chave dos dados muda.
+   Trocar a senha de um cargo troca também a chave dos dados: quem tinha a senha antiga perde o acesso,
+   e os outros cargos seguem pela própria porta sem perceber. */
+let PK = null; // { k: CryptoKey, salt } — abre o registro das portas, só no aparelho do administrador
+const portasRec = () => S.sis.find(x => x.id === 'portas');
+const portasInfo = () => (portasRec() || {}).info || {};
+const portasAtivas = () => !!(portasRec() || {}).ativo;
+const chaves = c => ({ id: c.id, tok: c.tok, k: c.k });
+async function credsNovas() {
+  const bits = crypto.getRandomValues(new Uint8Array(64)), aux = bits.slice(32);
+  return { id: (await hexDe(aux, 'id')).slice(0, 32), tok: await hexDe(aux, 'tok'), k: b64(bits.slice(0, 32)) };
+}
+async function abrirPortas(senhaAdm) {
+  const adm = S.sis.find(x => x.id === 'adm'); if (!adm) throw new Error('sem adm');
+  await crypto.subtle.decrypt({ name: 'AES-GCM', iv: unb64(adm.priv.iv) }, await aesDeSenha(senhaAdm, adm.priv.salt), unb64(adm.priv.ct));
+  const r = portasRec(), salt = r && r.salt ? r.salt : b64(crypto.getRandomValues(new Uint8Array(16)));
+  const k = await aesDeSenha(senhaAdm, salt);
+  if (r && r.ct) await crypto.subtle.decrypt({ name: 'AES-GCM', iv: unb64(r.iv) }, k, unb64(r.ct));
+  PK = { k, salt };
+  try { await idb('readwrite', st => st.put(PK, 'pk')); } catch (e) {}
+}
+async function lerPortas() {
+  const r = portasRec();
+  if (!PK || (r && r.salt && PK.salt !== r.salt)) { PK = null; throw new Error('pk'); }
+  if (!r || !r.ct) return {};
+  try { return JSON.parse(dec.decode(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: unb64(r.iv) }, PK.k, unb64(r.ct)))); }
+  catch (e) { PK = null; throw new Error('pk'); }
+}
+function gravarPortasCom(mapa, k, salt, extra = {}) {
+  return (async () => {
+    const iv = crypto.getRandomValues(new Uint8Array(12));
+    const ct = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, k, enc.encode(JSON.stringify(mapa))));
+    const ant = portasRec() || {};
+    const info = Object.fromEntries(Object.entries(mapa).map(([c, p]) => [c, p.em]));
+    S.sis = S.sis.filter(x => x.id !== 'portas');
+    S.sis.push({ id: 'portas', salt, iv: b64(iv), ct: b64(ct), info, ...(ant.ativo ? { ativo: true } : {}), ...extra });
+  })();
+}
+const gravarPortas = (mapa, extra) => gravarPortasCom(mapa, PK.k, PK.salt, extra);
+/* grava um cofre pequeno (porta ou aviso de "migrado"), pegando a versão atual antes */
+async function gravarCofre(cred, obj) {
+  for (let t = 0; t < 4; t++) {
+    const g = await api('GET', null, cred);
+    if (g.status !== 200 && g.status !== 404) throw new Error('O servidor não respondeu.');
+    const r = await api('PUT', { baseVer: g.status === 200 ? g.j.ver : 0, blob: await cifrar(obj, cred) }, cred);
+    if (r.status === 200) return r.j.ver;
+  }
+  throw new Error('Não consegui gravar no servidor.');
+}
+async function senhaLivre(nova, mapa, cid) {
+  if (SY && nova.id === SY.id) throw new Error('Essa senha já está em uso. Escolha outra.');
+  for (const [c, p] of Object.entries(mapa)) if (p.id === nova.id) throw new Error(c === cid ? 'A senha nova é igual à atual.' : 'Essa senha já é de outro cargo. Escolha outra.');
+  const g = await api('GET', null, nova);
+  if (g.status === 200) {
+    // porta deste mesmo cargo que ficou pela metade numa tentativa anterior: pode reaproveitar
+    let x = null; try { x = await decifrar(g.j.blob, nova); } catch (e) {}
+    if (x && x.porta && !x.migrado && x.cargo === cid && !mapa[cid]) return;
+    throw new Error('Essa senha já foi usada. Escolha outra.');
+  }
+  if (g.status !== 404) throw new Error('O servidor não respondeu.');
+}
+/* nova chave dos dados: regrava tudo, aponta as portas para ela e desativa a chave antiga */
+async function rotacionar(mapa, revogar = [], txt) {
+  await sincronizar();
+  if (!SY) throw new Error('Sem conexão.');
+  const novo = await credsNovas();
+  if (txt) reg(txt);
+  await gravarPortas(mapa, { ativo: true }); carimbar(); persistir();
+  const p = await api('PUT', { baseVer: 0, blob: await cifrar(dadosSync(S), novo) }, novo);
+  if (p.status !== 200) throw new Error('Não consegui gravar os dados com a chave nova.');
+  for (const [cid, pc] of Object.entries(mapa)) await gravarCofre(pc, { porta: 1, cargo: cid, sy: chaves(novo) });
+  for (const pc of revogar) await gravarCofre(pc, { porta: 1, migrado: nowStr() }).catch(() => {});
+  const antigo = SY;
+  await gravarCofre(antigo, { migrado: nowStr() }).catch(() => {});
+  try { await api('PUT', { items: [] }, antigo, 'a'); } catch (e) {}
+  const meu = (eu() || {}).cargo, minha = mapa[meu];
+  SY = { ...novo, ver: p.j.ver, ult: nowStr(), ...(minha ? { porta: chaves(minha), cargo: meu, pchk: Date.now() } : {}) }; saveSync();
+  localStorage.removeItem(KEY_FILA);
+  await enviarFila(true).catch(() => {});
+}
+async function definirSenhaCargo(cid, senha) {
+  await sincronizar();
+  if (!SY) throw new Error('Sem conexão.');
+  const mapa = await lerPortas(), nova = await derivar(senha);
+  await senhaLivre(nova, mapa, cid);
+  const antiga = mapa[cid], nome = (cargo(cid) || {}).nome || 'cargo';
+  mapa[cid] = { ...chaves(nova), em: nowStr() };
+  if (portasAtivas() && antiga) return rotacionar(mapa, [antiga], `trocou a senha do cargo ${nome}`);
+  await gravarCofre(nova, { porta: 1, cargo: cid, sy: chaves(SY) });
+  if (antiga) await gravarCofre(antiga, { porta: 1, migrado: nowStr() }).catch(() => {});
+  await gravarPortas(mapa);
+  if (SY.porta && SY.cargo === cid) { SY.porta = chaves(nova); saveSync(); }
+  reg(`${antiga ? 'trocou' : 'definiu'} a senha do cargo ${nome}`);
+  save(); await sincronizar();
+}
+const faltamSenha = () => cargos().filter(c => !portasInfo()[c.id] && ativos().some(u => u.cargo === c.id));
+async function ativarSenhas() {
+  const mapa = await lerPortas();
+  if (faltamSenha().length) throw new Error('Defina a senha de todos os cargos com pessoas antes.');
+  await rotacionar(mapa, [], 'ativou as senhas por cargo');
+}
+async function apagarPortaCargo(cid) {
+  if (!portasInfo()[cid]) return;
+  const mapa = await lerPortas(), p = mapa[cid];
+  if (p) await gravarCofre(p, { porta: 1, migrado: nowStr() }).catch(() => {});
+  delete mapa[cid]; await gravarPortas(mapa); save();
+}
+/* confere a porta deste aparelho: senha do cargo trocada, cargo mudado ou chave dos dados nova */
+async function checarPorta(forcar) {
+  if (!SY || !SY.porta) return true;
+  if (!forcar && Date.now() - (SY.pchk || 0) < 5 * 60e3) return true;
+  let g; try { g = await api('GET', null, SY.porta); } catch (e) { return true; }
+  if (g.status !== 200 && g.status !== 404) return true;
+  let p = null; if (g.status === 200) { try { p = await decifrar(g.j.blob, SY.porta); } catch (e) {} }
+  if (!p || !p.porta || p.migrado || p.cargo !== SY.cargo) { senhaTrocada('cargo'); return false; }
+  SY.pchk = Date.now();
+  if (p.sy.id !== SY.id) Object.assign(SY, chaves(p.sy), { ver: 0 });
+  saveSync(); return true;
 }
 
 /* =========================================================
@@ -605,12 +729,18 @@ async function sincronizar(manual) {
   let mudouAqui = false, ok = false;
   const n0 = SAVES;
   try {
+    if (!(await checarPorta())) return;
     for (let t = 0; t < 5; t++) {
       const g = await api('GET');
       let base = 0, remoto = null;
       if (g.status === 200) { base = g.j.ver; remoto = await decifrar(g.j.blob); }
       else if (g.status !== 404) throw new Error('GET ' + g.status);
-      if (remoto && remoto.migrado) { senhaTrocada(); return; }
+      if (remoto && remoto.migrado) {
+        const antes = SY.id;
+        if (SY.porta && !(await checarPorta(true))) return;
+        if (SY.id !== antes) continue;
+        senhaTrocada(); return;
+      }
       if (remoto) {
         const antes = canon(S), m = mesclar(S, remoto);
         m.ultimoBackup = S.ultimoBackup;
@@ -648,11 +778,11 @@ const KEY_PEND = 'nds2.pendente';
 function guardarPendente() { try { if (SY && SY.pend) localStorage.setItem(KEY_PEND, JSON.stringify(S)); } catch (e) {} }
 function lerPendente() { try { return JSON.parse(localStorage.getItem(KEY_PEND)); } catch (e) { return null; } }
 const pubAdm = st => ((st && st.sis || []).find(x => x.id === 'adm') || {}).pub;
-function senhaTrocada() {
+function senhaTrocada(motivo) {
   guardarPendente();
-  const guardou = !!lerPendente();
+  const guardou = !!lerPendente(), login = (eu() || {}).login || '';
   sairLocal();
-  AUTH = { tela: 'login', msg: 'A senha da equipe foi trocada pelo administrador. Entre com a senha nova.' + (guardou ? ' O que você fez neste aparelho e ainda não tinha sido enviado foi guardado e entra quando você entrar.' : '') };
+  AUTH = { tela: 'login', login, msg: (motivo === 'cargo' ? 'A senha do seu cargo mudou. Entre com a senha nova.' : 'A senha de acesso mudou. Entre com a senha do seu cargo.') + (guardou ? ' O que você fez neste aparelho e ainda não tinha sido enviado foi guardado e entra quando você entrar.' : '') };
   render();
 }
 
@@ -668,15 +798,23 @@ async function entrar(login, senha) {
   try { g = await api('GET', null, cand); } catch (e) { throw new Error('Sem conexão. O primeiro acesso em cada aparelho precisa de internet.'); }
   if (g.status === 404) throw new Error('Usuário ou senha incorretos.');
   if (g.status !== 200) throw new Error('O servidor não respondeu. Tente de novo.');
-  const remoto = await decifrar(g.j.blob, cand);
-  if (remoto.migrado) throw new Error('Essa senha não vale mais. Peça a senha nova ao administrador.');
-  const mesmo = SY && SY.id === cand.id;
+  let remoto = await decifrar(g.j.blob, cand), mestre = cand, ver = g.j.ver, porta = null, cargoP = null;
+  if (remoto.porta) {
+    if (remoto.migrado) throw new Error('Essa senha não vale mais. Peça a senha nova ao administrador.');
+    porta = chaves(cand); cargoP = remoto.cargo; mestre = remoto.sy;
+    try { g = await api('GET', null, mestre); } catch (e) { throw new Error('Sem conexão. O primeiro acesso em cada aparelho precisa de internet.'); }
+    if (g.status !== 200) throw new Error('O servidor não respondeu. Tente de novo.');
+    remoto = await decifrar(g.j.blob, mestre); ver = g.j.ver;
+    if (remoto.migrado) throw new Error('O administrador está atualizando as senhas. Tente de novo em instantes.');
+  } else if (remoto.migrado) throw new Error('Essa senha não vale mais. Entre com a senha do seu cargo.');
+  const mesmo = SY && SY.id === mestre.id;
   S = mesmo ? mesclar(S, remoto) : remoto; normalizar();
   await validarDir();
   const u = usuarioLogin(login);
   if (!u) { if (!mesmo) S = vazio(); normalizar(); throw new Error('Usuário ou senha incorretos.'); }
   if (u.removido) { if (!mesmo) S = vazio(); normalizar(); throw new Error('Seu acesso foi removido. Fale com o administrador.'); }
-  SY = { ...cand, ver: g.j.ver }; saveSync();
+  if (porta && u.cargo !== cargoP) { if (!mesmo) S = vazio(); normalizar(); throw new Error('Usuário ou senha incorretos.'); }
+  SY = { ...chaves(mestre), ver, ...(porta ? { porta, cargo: cargoP, pchk: Date.now() } : {}) }; saveSync();
   EU = { uid: u.id }; saveEu();
   // alterações que ficaram guardadas quando a senha da equipe mudou: entram agora
   const pend = lerPendente(), usouPend = !!(pend && pubAdm(pend) && pubAdm(pend) === pubAdm(S));
@@ -737,8 +875,10 @@ async function trocarSenha(nova) {
   if (g.status === 200) throw new Error('Essa senha já está em uso. Escolha outra.');
   if (g.status !== 404) throw new Error('O servidor não respondeu.');
   reg('Trocou a senha da equipe'); carimbar(); persistir();
+  const mapa = await lerPortas();
   const p = await api('PUT', { baseVer: 0, blob: await cifrar(dadosSync(S), novo) }, novo);
   if (p.status !== 200) throw new Error('Não consegui gravar com a senha nova.');
+  for (const [cid, pc] of Object.entries(mapa)) await gravarCofre(pc, { porta: 1, cargo: cid, sy: chaves(novo) });
   // apaga os dados do cofre antigo e deixa só o aviso de que a senha mudou
   const antigo = SY;
   for (let t = 0; t < 4; t++) {
@@ -794,6 +934,7 @@ function render() {
   const u = eu();
   if (!u) { if (!usuarios().length) { AUTH = { tela: 'carregando', txt: 'Carregando dados…', sair: true }; return renderAuth(); } sairLocal(); AUTH = { tela: 'login', msg: 'Seu usuário não existe mais. Fale com o administrador.' }; return renderAuth(); }
   if (u.removido) { sairLocal(); AUTH = { tela: 'login', msg: 'Seu acesso foi removido pelo administrador.' }; return renderAuth(); }
+  if (SY.cargo && u.cargo !== SY.cargo) return senhaTrocada('cargo');
   if (!u.aprovado) return renderEspera(u);
   $('#auth').hidden = true; $('#app').hidden = false;
   ui.comp ||= compPadrao();
@@ -861,14 +1002,13 @@ function renderAuth() {
   $('#app').hidden = true; const a = $('#auth'); a.hidden = false;
   const t = AUTH.tela, msg = AUTH.msg ? `<div class="${AUTH.ok ? 'lok' : 'lerr'}">${esc(AUTH.msg)}</div>` : '';
   let corpo;
-  if (t === 'carregando') corpo = `<div class="lcard" style="text-align:center"><div class="spin"></div><h1>${esc(AUTH.txt || 'Entrando…')}</h1><p class="s" style="margin:6px 0 0">Isso leva alguns segundos.</p>${AUTH.sair ? `<div class="actions" style="margin-top:16px"><button class="btn" data-act="sair">Sair</button></div>` : ''}</div>`;
+  if (t === 'carregando') corpo = `<div class="lcard" style="text-align:center"><div class="spin"></div><h1>${esc(AUTH.txt || 'Entrando…')}</h1>${AUTH.sair ? `<div class="actions" style="margin-top:16px"><button class="btn" data-act="sair">Sair</button></div>` : ''}</div>`;
   else if (t === 'config') corpo = `<form class="lcard" data-form="config">
-      <h1>Configurar o app</h1><p class="s">Faça isso uma vez só. Você será o administrador.</p>${msg}
+      <h1>Configurar o app</h1>${msg}
       <div class="field"><label for="cfNome">Seu nome</label><input id="cfNome" autocomplete="name" placeholder="Lucca"></div>
       <div class="field"><label for="cfLogin">Seu usuário</label><input id="cfLogin" autocapitalize="off" autocomplete="username" placeholder="lucca"></div>
       <div class="field"><label for="cfSenha">Senha da equipe</label><input id="cfSenha" type="password" autocomplete="new-password"></div>
       <div class="field"><label for="cfSenha2">Repita a senha da equipe</label><input id="cfSenha2" type="password" autocomplete="new-password"></div>
-      <p class="hint" style="margin-top:-6px">É a senha que você vai passar para todos. Mínimo de 10 caracteres.</p>
       <div class="field"><label for="cfAdm">Senha de administrador</label><input id="cfAdm" type="password" autocomplete="new-password"></div>
       <div class="field"><label for="cfAdm2">Repita a senha de administrador</label><input id="cfAdm2" type="password" autocomplete="new-password"></div>
       <p class="hint" style="margin-top:-6px">Só sua. Protege a lista de usuários e não pode ser recuperada se você esquecer.</p>
@@ -876,12 +1016,12 @@ function renderAuth() {
     </form>
     <p class="lfoot"><button type="button" data-act="authTela" data-id="login">Voltar para entrar</button></p>`;
   else corpo = `<form class="lcard" data-form="login">
-      <h1>Notas de Débito</h1><p class="s">Entre com seu usuário e a senha da equipe.</p>${msg}
+      <h1>Notas de Débito</h1>${msg}
       <div class="field"><label for="lgUser">Usuário</label><input id="lgUser" autocapitalize="off" autocomplete="username" value="${esc(AUTH.login || '')}"></div>
       <div class="field"><label for="lgSenha">Senha</label><input id="lgSenha" type="password" autocomplete="current-password"></div>
       <button class="btn pri lg full" type="submit">Entrar</button>
     </form>
-    <p class="lfoot">Acesso restrito à equipe Versátil.<br>Esqueceu a senha? Fale com o administrador.<br><button type="button" data-act="authTela" data-id="config">Primeira configuração do administrador</button></p>`;
+    <p class="lfoot"><button type="button" data-act="authTela" data-id="config">Primeira configuração do administrador</button></p>`;
   a.innerHTML = `<div class="auth"><div class="lbox"><img class="logo" src="logo-claro.png" alt="Versátil Engenharia">${corpo}</div></div>`;
   const f = a.querySelector('input'); if (f && innerWidth > 860) setTimeout(() => (a.querySelector('#lgUser')?.value ? a.querySelector('#lgSenha') : f).focus(), 30);
 }
@@ -889,8 +1029,7 @@ function renderEspera(u) {
   if (!pedido(u.id)) { S.pedidos.push({ id: u.id, em: nowStr(), aparelho: nomeAparelho() }); save(); }
   $('#app').hidden = true; const a = $('#auth'); a.hidden = false;
   a.innerHTML = `<div class="auth"><div class="lbox"><img class="logo" src="logo-claro.png" alt="Versátil Engenharia">
-    <div class="lcard"><h1>Aguardando aprovação</h1><p class="s">Olá, ${esc(u.nome.split(' ')[0])}. Seu primeiro acesso foi registrado. O administrador precisa aprovar antes de você entrar.</p>
-    <div class="note">Esta tela atualiza sozinha. Se preferir, avise o administrador.</div>
+    <div class="lcard"><h1>Aguardando aprovação</h1>
     <div class="actions"><button class="btn" data-act="sair">Sair</button><button class="btn pri" data-act="syncAgora">Verificar agora</button></div></div>
     </div></div>`;
 }
@@ -898,7 +1037,7 @@ function renderEspera(u) {
 /* ---------- Painel ---------- */
 function vPainel() {
   const comp = ui.comp, obras = obrasOrd();
-  const cabec = `<div class="ph"><div><h1>Painel</h1><p>Olá, ${esc(eu().nome.split(' ')[0])}. Competência de ${MESES[+comp.slice(5) - 1]} · prazo de envio ${dm(prazoData(comp))}</p></div><div class="sp"></div>
+  const cabec = `<div class="ph"><div><h1>Painel</h1><p>Competência de ${MESES[+comp.slice(5) - 1]} · prazo de envio ${dm(prazoData(comp))}</p></div><div class="sp"></div>
     <div class="acts">${compSel()}<button class="btn pri" data-act="novaND" data-id="|${comp}">${ico('plus')}Nova ND</button></div></div>`;
   if (!obras.length) return cabec + `<div class="card"><div class="empty">Nenhuma obra cadastrada ainda.<br>Comece cadastrando as obras em consórcio.<br><button class="btn pri" data-act="novaObra">Cadastrar obra</button></div></div>`;
   const lista = obras.map(o => ({ o, n: ndDe(o.id, comp) }));
@@ -977,7 +1116,7 @@ function vNDs() {
   if (ui.ndsObra) l = l.filter(n => n.obra === ui.ndsObra);
   l.sort((a, b) => b.comp.localeCompare(a.comp) || String(obra(a.obra)?.num).localeCompare(String(obra(b.obra)?.num), 'pt-BR', { numeric: true }));
   const lim = ui.ndsF === 'todas' || ui.ndsF === 'concl' ? 200 : 500;
-  return `<div class="ph"><div><h1>NDs emitidas</h1><p>Notas de débito que a Versátil cobra das consorciadas.</p></div><div class="sp"></div>
+  return `<div class="ph"><div><h1>NDs emitidas</h1></div><div class="sp"></div>
     <div class="acts"><button class="btn pri" data-act="novaND" data-id="">${ico('plus')}Nova ND</button></div></div>
   <div class="card">
     <div class="ch"><div class="seg">${[['abertas', 'Em andamento'], ['minhas', 'Minhas'], ['concl', 'Concluídas'], ['todas', 'Todas']].map(([k, t]) => `<button class="${ui.ndsF === k ? 'on' : ''}" data-act="ndsF" data-id="${k}">${t}</button>`).join('')}</div>
@@ -1018,13 +1157,13 @@ function vND(n) {
   const situacao = env ? `Enviada à consorciada ${dm(dataEnvio(n) || '')}` : `<span class="${dif < 0 ? 'late' : ''}">Prazo de envio ${dm(D)}${dif < 0 ? `, vencido há ${nUteis(-dif)}` : dif <= 7 ? `, faltam ${nUteis(dif)}` : ''}</span>`;
   let corpo;
   if (t === 'envios') corpo = `<div class="card"><div class="ch"><h2>Envios à consorciada</h2><span class="c">${plural(n.rodadas.length, 'rodada')}</span></div>
-      ${n.rodadas.length ? n.rodadas.map((r, i) => rowRodada(n, r, i)).join('') : `<div class="empty">Os envios aparecem aqui quando a ND passa para "${esc((ord.find(e => e.papel === 'resposta') || {}).nome || 'enviada')}".</div>`}</div>`;
+      ${n.rodadas.length ? n.rodadas.map((r, i) => rowRodada(n, r, i)).join('') : `<div class="empty">Nenhum envio.</div>`}</div>`;
   else if (t === 'notas') corpo = `<div class="card"><div class="ch"><h2>Anotações</h2><span class="c">${nNotas || ''}</span></div>${boxNota(n.id)}${listaNotas(n.notas, n.id) || ''}</div>`;
-  else if (t === 'hist') corpo = `<div class="card"><div class="ch"><h2>Histórico de etapas</h2><span class="c">clique para corrigir a data</span></div>
+  else if (t === 'hist') corpo = `<div class="card"><div class="ch"><h2>Histórico de etapas</h2></div>
       ${n.hist.length ? `<div class="tw"><table><tbody>${[...n.hist].reverse().map(h => `<tr class="cl" data-act="editHist" data-id="${n.id}|${h.id}"><td class="nw num muted">${dmh(h.em)}</td><td>${esc(etNome(h.etapa))}${h.obs ? `<div class="muted" style="font-size:12px">${esc(h.obs)}</div>` : ''}</td><td class="nw muted hide-m" style="text-align:right">${h.por ? esc(primeiro(h.por)) : ''}</td></tr>`).join('')}</tbody></table></div>` : `<div class="empty">Sem registros.</div>`}</div>`;
   else corpo = `<div class="card"><div class="ch"><h2>Checklist</h2><span class="c">${tot ? `${ok} de ${tot} concluídos` : ''}</span><div class="sp"></div><button class="btn sm" data-act="addItem" data-id="${n.id}">${ico('plus')}Item</button></div>
       ${tot ? `<div class="tw"><table><thead><tr><th>Item</th><th>Status</th><th class="hide-m">Atualizado</th><th class="hide-m">Observação</th></tr></thead><tbody>${n.itens.map(it => rowItem(n, it)).join('')}</tbody></table></div>`
-        : `<div class="empty">Nenhum item. Adicione as categorias desta ND.</div>`}</div>`;
+        : `<div class="empty">Nenhum item.</div>`}</div>`;
   const logND = S.log.filter(x => x.ref === n.id).sort((a, b) => b.em.localeCompare(a.em)).slice(0, 30);
   return `<button class="back" data-act="voltar">${ico('left')}Voltar</button>
   <div class="ph"><div><h1>${esc(ndTitulo(n))}</h1><p>${esc(o.consorcio || o.consorciada || '')}${o.consorcio || o.consorciada ? ' · ' : ''}competência ${nomeMes(n.comp)} · ${situacao}${sr ? ` · <span class="late">sem resposta há ${plural(sr, 'dia útil', 'dias úteis')}</span>` : ''}</p></div><div class="sp"></div>
@@ -1091,7 +1230,7 @@ function vRecebidas() {
   if (ui.recF === 'abertas') l = recsAbertas();
   else if (ui.recF === 'fin') l = l.filter(r => r.st === 'fin');
   l.sort((a, b) => ui.recF === 'abertas' ? recData(a).localeCompare(recData(b)) : recData(b).localeCompare(recData(a)));
-  return `<div class="ph"><div><h1>NDs recebidas</h1><p>NDs que as consorciadas enviam para a Versátil.</p></div><div class="sp"></div>
+  return `<div class="ph"><div><h1>NDs recebidas</h1></div><div class="sp"></div>
     <div class="acts"><button class="btn pri" data-act="novaRec">${ico('plus')}Registrar recebida</button></div></div>
   <div class="card"><div class="ch"><div class="seg">${[['abertas', 'Em andamento'], ['fin', 'Enviadas ao financeiro'], ['todas', 'Todas']].map(([k, t]) => `<button class="${ui.recF === k ? 'on' : ''}" data-act="recF" data-id="${k}">${t}</button>`).join('')}</div></div>
     ${l.length ? tabelaRecs(l.slice(0, 300)) : `<div class="empty">${S.recs.length ? 'Nada neste filtro.' : 'Nenhuma ND recebida registrada.'}</div>`}</div>`;
@@ -1106,7 +1245,7 @@ function tabelaRecs(l) {
 /* ---------- Obras ---------- */
 function vObras() {
   const obras = obrasOrd(), comp = compPadrao();
-  return `<div class="ph"><div><h1>Obras</h1><p>Obras em consórcio e as categorias cobradas em cada uma.</p></div><div class="sp"></div>
+  return `<div class="ph"><div><h1>Obras</h1></div><div class="sp"></div>
     <div class="acts"><button class="btn pri" data-act="novaObra">${ico('plus')}Nova obra</button></div></div>
   <div class="card">${obras.length ? `<div class="tw"><table><thead><tr><th>Obra</th><th class="hide-m">Consorciada</th><th class="hide-m">Participação</th><th>ND de ${MESES[+comp.slice(5) - 1]}</th><th class="hide-m">Categorias</th></tr></thead>
     <tbody>${obras.map(o => { const n = ndDe(o.id, comp), ult = ndsObra(o.id)[0];
@@ -1138,8 +1277,8 @@ function vObra(o) {
         ${ct.email ? `<div class="w"><dt>E-mail</dt><dd><a href="mailto:${esc(ct.email)}">${esc(ct.email)}</a></dd></div>` : ''}
         ${ct.tel ? `<div class="w"><dt>Telefone</dt><dd><a href="tel:${esc(ct.tel.replace(/[^\d+]/g, ''))}">${esc(ct.tel)}</a></dd></div>` : ''}
       </dl></div>
-      <div class="card"><div class="ch"><h2>Categorias</h2><span class="c">viram o checklist de cada ND</span></div>
-        ${o.cats.length ? `<div class="tags">${o.cats.map(c => `<span class="tag">${esc(c.nome)}</span>`).join('')}</div>` : `<div class="empty">Nenhuma categoria. Edite a obra para adicionar.</div>`}</div>
+      <div class="card"><div class="ch"><h2>Categorias</h2></div>
+        ${o.cats.length ? `<div class="tags">${o.cats.map(c => `<span class="tag">${esc(c.nome)}</span>`).join('')}</div>` : `<div class="empty">Nenhuma categoria.</div>`}</div>
     </div>
   </div>`;
 }
@@ -1154,7 +1293,7 @@ function vTarefas() {
   const h = todayStr(), todas = todasTarefas().sort(ordTar), ab = todas.filter(x => !x.t.feito);
   const grupos = [['Atrasadas', ab.filter(x => x.t.data && x.t.data < h)], ['Hoje', ab.filter(x => x.t.data === h)], ['Próximos dias', ab.filter(x => x.t.data && x.t.data > h)], ['Sem data', ab.filter(x => !x.t.data)]];
   const feitas = todas.filter(x => x.t.feito).sort((a, b) => (b.t.feitoEm || '').localeCompare(a.t.feitoEm || ''));
-  return `<div class="ph"><div><h1>Tarefas</h1><p>Anotações marcadas como tarefa em qualquer ND.</p></div><div class="sp"></div>
+  return `<div class="ph"><div><h1>Tarefas</h1></div><div class="sp"></div>
     <div class="acts"><button class="btn pri" data-act="novaNota">${ico('plus')}Nova tarefa</button></div></div>
   <div style="max-width:820px">
   ${!ab.length ? `<div class="card"><div class="empty">Nenhuma tarefa em aberto.</div></div>` : ''}
@@ -1194,7 +1333,7 @@ function marcar(txt, q) {
 }
 function resultadosBusca() {
   const q = ui.bq || '', res = buscar(q);
-  if (norm(q).trim().length < 2) return `<p class="muted">Busca em obras, números de ND, anotações, tarefas, correções pedidas e documentos solicitados.</p>`;
+  if (norm(q).trim().length < 2) return ``;
   if (!res.length) return `<div class="card"><div class="empty">Nada encontrado para "${esc(q)}".</div></div>`;
   const grupos = [...new Set(res.map(r => r.g))];
   return grupos.map(g => {
@@ -1245,7 +1384,7 @@ function vIndicadores() {
   const obras = obrasOrd();
   const lND = obras.map(o => ({ o, s: statsND(nds.filter(n => n.obra === o.id)) })).filter(x => x.s.qtd);
   const lRec = obras.map(o => ({ o, s: statsRec(recs.filter(r => r.obra === o.id)) })).filter(x => x.s.qtd);
-  return `<div class="ph"><div><h1>Indicadores</h1><p>Tempos e qualidade do processo. "d.u." = dias úteis.</p></div><div class="sp"></div>
+  return `<div class="ph"><div><h1>Indicadores</h1></div><div class="sp"></div>
     <div class="acts"><div class="seg">${[[3, '3 meses'], [6, '6 meses'], [12, '12 meses'], [0, 'Tudo']].map(([v, t]) => `<button class="${per === v ? 'on' : ''}" data-act="indPer" data-id="${v}">${t}</button>`).join('')}</div>
     <button class="btn" data-act="exportarXlsx">Exportar Excel</button></div></div>
   <div class="secT">NDs emitidas · ${plural(g.qtd, 'ND')}</div>
@@ -1272,10 +1411,10 @@ function vIndicadores() {
 
 /* ---------- Usuários e cargos (administrador) ---------- */
 function vUsuarios() {
-  const cab = `<div class="ph"><div><h1>Usuários e cargos <span class="badge">ADM</span></h1><p>Só você vê esta área.</p></div><div class="sp"></div>
+  const cab = `<div class="ph"><div><h1>Usuários e cargos <span class="badge">ADM</span></h1></div><div class="sp"></div>
     <div class="acts">${ADMK ? `<button class="btn" data-act="travarAdm">${ico('lock')}Travar</button>${ui.admTab === 'usuarios' ? `<button class="btn pri" data-act="novoUser">${ico('plus')}Novo usuário</button>` : ui.admTab === 'cargos' ? `<button class="btn pri" data-act="novoCargo">${ico('plus')}Novo cargo</button>` : ''}` : ''}</div></div>`;
   if (!ADMK) return cab + `<div class="card" style="max-width:460px"><div class="cb">
-    <h2 style="font-size:14px;font-weight:600;margin-bottom:4px">Desbloquear administração</h2><p class="muted" style="margin-bottom:14px">Digite a senha de administrador. Neste aparelho ela fica lembrada até você travar ou sair.</p>
+    <h2 style="font-size:14px;font-weight:600;margin-bottom:4px">Desbloquear administração</h2>
     <form data-form="adm"><div class="field"><input id="admSenha" type="password" autocomplete="current-password" placeholder="Senha de administrador"></div><button class="btn pri full" type="submit">Desbloquear</button></form></div></div>`;
   const tabs = `<div class="tabs">${[['usuarios', 'Usuários', usuarios().length], ['cargos', 'Cargos e avisos', cargos().length], ['ativ', 'Atividade', ''], ['seg', 'Segurança e dados', '']].map(([k, t, c]) => `<button class="${ui.admTab === k ? 'on' : ''}" data-act="admTab" data-id="${k}">${t} <span class="muted">${c}</span></button>`).join('')}</div>`;
   const aviso = DIR_INVALIDO ? `<div class="note bad">Alguém tentou alterar a lista de usuários sem a sua senha de administrador. A alteração foi ignorada. <br><button class="btn sm" data-act="reassinar">Regravar a lista válida</button></div>` : '';
@@ -1283,14 +1422,18 @@ function vUsuarios() {
   if (ui.admTab === 'cargos') {
     const cs = cargos();
     const vê = (c, k) => !Array.isArray(c.abas) || c.abas.includes(k);
-    corpo = `<div class="card" style="margin-bottom:16px"><div class="ch"><h2>O que cada cargo vê</h2><span class="c">abas e funções do app</span></div>
+    const inf = portasInfo(), atv = portasAtivas(), falta = faltamSenha();
+    corpo = `<div class="card" style="margin-bottom:16px"><div class="ch"><h2>Senhas de acesso</h2></div>
+      <div class="rows">${cs.map(c => { const n = ativos().filter(u => u.cargo === c.id).length;
+        return `<div class="r"><span>${esc(c.nome)}<small>${plural(n, 'pessoa')} · ${inf[c.id] ? `senha definida em ${dmy(inf[c.id])}` : `<span class="${n && atv ? 'late' : ''}">sem senha</span>`}</small></span><button class="btn sm" data-act="senhaCargo" data-id="${c.id}">${ico('key')}${inf[c.id] ? 'Trocar' : 'Definir'}</button></div>`; }).join('')}
+      ${atv ? '' : `<div class="r"><span>${falta.length ? `Falta definir: ${esc(falta.map(c => c.nome).join(', '))}` : 'Todos os cargos com pessoas têm senha'}</span><button class="btn sm pri" data-act="ativarSenhas" ${falta.length ? 'disabled' : ''}>Ativar senhas por cargo</button></div>`}</div></div>
+      <div class="card" style="margin-bottom:16px"><div class="ch"><h2>O que cada cargo vê</h2></div>
       <div class="tw"><table class="mx"><thead><tr><th>Parte do app</th>${cs.map(c => `<th><button data-act="editCargo" data-id="${c.id}" title="Renomear ou excluir" style="color:var(--ink2);font-weight:500">${esc(c.nome)}</button></th>`).join('')}</tr></thead>
       <tbody>${PERMS.map(([k, t, sub]) => `<tr><td>${t}${sub ? `<small class="muted" style="display:block">${sub}</small>` : ''}</td>${cs.map(c => c.id === 'adm' ? `<td><input type="checkbox" class="tg" checked disabled title="O administrador vê tudo"></td>` : `<td><input type="checkbox" class="tg" data-aba="${c.id}|${k}" ${vê(c, k) ? 'checked' : ''}></td>`).join('')}</tr>`).join('')}</tbody></table></div></div>
-      <div class="card"><div class="ch"><h2>Avisos por cargo</h2><span class="c">quem recebe cada notificação no celular</span></div>
+      <div class="card"><div class="ch"><h2>Avisos por cargo</h2></div>
       <div class="tw"><table class="mx"><thead><tr><th>Aviso</th>${cs.map(c => `<th><button data-act="editCargo" data-id="${c.id}" title="Renomear ou excluir" style="color:var(--ink2);font-weight:500">${esc(c.nome)}</button></th>`).join('')}</tr></thead>
       <tbody>${AVISOS.map(([k, t]) => `<tr><td>${t}</td>${cs.map(c => `<td><input type="checkbox" class="tg" data-aviso="${c.id}|${k}" ${c.avisos && c.avisos[k] ? 'checked' : ''}></td>`).join('')}</tr>`).join('')}
-      <tr><td class="muted">Pessoas no cargo</td>${cs.map(c => `<td class="muted num">${ativos().filter(u => u.cargo === c.id).length}</td>`).join('')}</tr></tbody></table></div></div>
-      <p class="muted" style="margin-top:10px;font-size:12.5px">Quem é administrador vê tudo, qualquer que seja o cargo. Cada pessoa ativa os avisos no próprio celular, em Ajustes. Os horários dos resumos ficam em Ajustes › Prazos e avisos.</p>`;
+      <tr><td class="muted">Pessoas no cargo</td>${cs.map(c => `<td class="muted num">${ativos().filter(u => u.cargo === c.id).length}</td>`).join('')}</tr></tbody></table></div></div>`;
   } else if (ui.admTab === 'ativ') {
     const l = [...S.log].sort((a, b) => b.em.localeCompare(a.em)).slice(0, 300);
     corpo = `<div class="card"><div class="ch"><h2>Atividade recente</h2><span class="c">últimos ${l.length} registros</span></div>
@@ -1298,10 +1441,10 @@ function vUsuarios() {
         return `<tr ${n ? `class="cl" data-act="abrirND" data-id="${n.id}"` : ''}><td class="nw muted num">${dmh(x.em)}</td><td class="nw"><span style="display:inline-flex;align-items:center;gap:6px">${avatar(x.por, 'sm')}${esc(primeiro(x.por))}</span></td><td>${n ? `<b style="font-weight:500">${esc(ndTitulo(n))}</b> · ` : ''}${esc(x.txt)}</td></tr>`; }).join('')}</tbody></table></div>` : `<div class="empty">Nada registrado.</div>`}</div>`;
   } else if (ui.admTab === 'seg') {
     corpo = `<div style="max-width:820px">
-      <div class="dz"><div style="flex:1"><h3>Trocar senha da equipe</h3><p>Cifra todos os dados de novo com uma senha nova e apaga a cópia da senha antiga. Quem foi removido perde o acesso de vez. Os demais entram com a senha nova.</p></div><button class="btn red" data-act="formTrocarSenha">${ico('key')}Trocar senha</button></div>
-      <div class="dz neu"><div style="flex:1"><h3>Histórico do Status</h3><p>Importa o arquivo gerado a partir da planilha de acompanhamento (valores e situação de cada mês). Pode importar de novo: o que já existe é atualizado.</p></div><button class="btn" data-act="importarStatusArq">Importar arquivo</button></div>
-      <div class="dz neu"><div style="flex:1"><h3>Trazer dados da v1</h3><p>Copia obras, NDs, NDs recebidas e ajustes do app antigo, usando a senha de sincronização da v1. Também aceita um arquivo de backup.</p></div><button class="btn" data-act="formV1">Importar da v1</button></div>
-      <div class="dz neu"><div style="flex:1"><h3>Senha de administrador</h3><p>Troque a senha que protege esta área.</p></div><button class="btn" data-act="formSenhaAdm">Trocar</button></div>
+      ${portasAtivas() ? '' : `<div class="dz"><div style="flex:1"><h3>Trocar senha da equipe</h3></div><button class="btn red" data-act="formTrocarSenha">${ico('key')}Trocar senha</button></div>`}
+      <div class="dz neu"><div style="flex:1"><h3>Histórico do Status</h3></div><button class="btn" data-act="importarStatusArq">Importar arquivo</button></div>
+      <div class="dz neu"><div style="flex:1"><h3>Trazer dados da v1</h3></div><button class="btn" data-act="formV1">Importar da v1</button></div>
+      <div class="dz neu"><div style="flex:1"><h3>Senha de administrador</h3></div><button class="btn" data-act="formSenhaAdm">Trocar</button></div>
     </div>`;
   } else {
     const l = [...usuarios()].sort((a, b) => (a.removido ? 1 : 0) - (b.removido ? 1 : 0) || (b.admin ? 1 : 0) - (a.admin ? 1 : 0) || a.nome.localeCompare(b.nome));
@@ -1309,11 +1452,10 @@ function vUsuarios() {
     corpo = `${pend.length ? `<div class="note warn">${pend.map(u => `<div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:2px 0"><span style="flex:1"><b>${esc(u.nome)}</b> entrou pela primeira vez (${esc((pedido(u.id) || {}).aparelho || 'aparelho')}, ${relativo((pedido(u.id) || {}).em)}) e aguarda aprovação.</span><button class="btn sm" data-act="recusar" data-id="${u.id}">Recusar</button><button class="btn sm pri" data-act="aprovar" data-id="${u.id}">Aprovar</button></div>`).join('')}</div>` : ''}
       <div class="card"><div class="tw"><table><thead><tr><th>Usuário</th><th>Cargo</th><th class="hide-m">Último acesso</th><th>Status</th><th></th></tr></thead><tbody>
       ${l.map(u => { const s = statusU(u), c = cargo(u.cargo);
-        return `<tr><td><div style="display:flex;gap:10px;align-items:center">${avatar(u.id)}<div class="ob"><b>${esc(u.nome)}</b><span class="mono">${esc(u.login)}</span></div></div></td><td>${esc(c ? c.nome : '—')}</td>
+        return `<tr><td><div style="display:flex;gap:10px;align-items:center">${avatar(u.id)}<div class="ob"><b>${esc(u.nome)}</b><span class="mono">${esc(u.login)}</span></div></div></td><td>${esc(c ? c.nome : '—')}${portasAtivas() && c && !portasInfo()[c.id] ? ' <small class="late">· sem senha</small>' : ''}</td>
         <td class="hide-m muted nw">${u.id === EU.uid ? 'agora' : relativo((acesso(u.id) || {}).em)}</td><td><span class="pill ${s.c}"><i></i>${s.t}</span></td>
         <td style="text-align:right">${s.t === 'Pediu acesso' ? `<button class="btn sm pri" data-act="aprovar" data-id="${u.id}">Aprovar</button> ` : ''}<button class="btn ghost sm" data-act="editUser" data-id="${u.id}">Editar</button></td></tr>`; }).join('')}
-      </tbody></table></div></div>
-      <p class="muted" style="margin-top:10px;font-size:12.5px">Para incluir alguém: crie o usuário, passe o login e a senha da equipe. No primeiro acesso, aparece aqui para você aprovar.</p>`;
+      </tbody></table></div></div>`;
   }
   return cab + tabs + aviso + corpo;
 }
@@ -1328,7 +1470,7 @@ function vAjustes() {
   if (!pushOk()) estado = ehIOS && !standalone() ? 'No iPhone, abra o app pelo ícone na Tela de Início para ativar as notificações (Compartilhar › Adicionar à Tela de Início).' : 'Este navegador não aceita notificações.';
   else if (Notification.permission === 'denied') estado = 'Notificações bloqueadas neste aparelho. Libere nos ajustes do sistema.';
   const recebe = cg ? AVISOS.filter(([k]) => cg.avisos && cg.avisos[k]).map(([, t]) => t.replace(/^\S+/, w => w === 'ND' ? w : w.toLowerCase())) : [];
-  return `<div class="ph"><div><h1>Ajustes</h1><p>Valem para toda a equipe, exceto as notificações, que são de cada aparelho.</p></div></div>
+  return `<div class="ph"><div><h1>Ajustes</h1></div></div>
   <div class="grid2 eq">
     ${pode('equipe') ? `    <div class="stack">
       <div class="card"><div class="ch"><h2>Etapas da ND</h2><div class="sp"></div><button class="btn sm" data-act="novaEtapa">${ico('plus')}Etapa</button></div>
@@ -1349,7 +1491,6 @@ function vAjustes() {
         <div class="r"><span>Próximos feriados e folgas</span><button class="btn sm" data-act="verFer">${ui.verFer ? 'Ocultar' : `Ver (${fer.length})`}</button><button class="btn sm" data-act="novaFolga">${ico('plus')}Folga extra</button></div>
         ${ui.verFer ? fer.map(([d, n]) => { const ex = (c.extras || []).find(x => x.data === d); return `<div class="r"><span>${esc(n)}<small>${SEMANA[dow(d)]}, ${dmy(d)}</small></span>${ex ? `<button class="btn sm danger" data-act="remFolga" data-id="${ex.id}">Remover</button>` : ''}</div>`; }).join('') : ''}
       </div></div>
-      <p class="muted" style="font-size:12.5px">Já considera os feriados nacionais, o estadual de 9 de julho e os municipais de Santo André (8 de abril, Paixão de Cristo e Corpus Christi).</p>
     </div>
 ` : ''}
     <div class="stack">
@@ -1433,18 +1574,15 @@ function drawObra() {
     <div class="field"><label for="oCons">Nome do consórcio</label><input id="oCons" value="${esc(O.consorcio)}"></div>
     <div class="field"><span class="flabel">Consorciadas</span>
       ${O.empresas.length ? `<div class="lst">${O.empresas.map(e => `<div class="r"><span>${esc(e.nome)}</span><button type="button" class="btn sm danger" data-act="oRemEmp" data-id="${e.id}">Remover</button></div>`).join('')}</div>` : ''}
-      <div style="display:flex;gap:8px"><input id="oEmp" placeholder="Ex.: Paulista"><button type="button" class="btn" data-act="oAddEmp">Adicionar</button></div>
-      <p class="hint" style="margin:6px 0 0">Cada consorciada vira uma linha na aba Status.</p></div>
+      <div style="display:flex;gap:8px"><input id="oEmp" placeholder="Ex.: Paulista"><button type="button" class="btn" data-act="oAddEmp">Adicionar</button></div></div>
     <div class="field"><label for="oCNome">Contato na consorciada</label><input id="oCNome" value="${esc(O.contato.nome || '')}" placeholder="Nome"></div>
     <div class="two"><div class="field"><label for="oCEmail">E-mail</label><input id="oCEmail" type="email" autocapitalize="off" value="${esc(O.contato.email || '')}"></div>
     <div class="field"><label for="oCTel">Telefone</label><input id="oCTel" type="tel" value="${esc(O.contato.tel || '')}"></div></div>
     <div class="field"><span class="flabel">Categorias cobradas nesta obra</span>
       ${O.cats.length ? `<div class="lst">${O.cats.map((c, i) => `<div class="r"><span>${esc(c.nome)}</span>
         <button type="button" class="mv" data-act="oCatMv" data-id="${c.id}" ${i === 0 ? 'disabled' : ''} aria-label="Subir">↑</button><button type="button" class="btn sm danger" data-act="oRemCat" data-id="${c.id}">Remover</button></div>`).join('')}</div>` : ''}
-      <div style="display:flex;gap:8px"><input id="oCat" placeholder="Ex.: Mão de obra, Equipamento, Combustível"><button type="button" class="btn" data-act="oAddCat">Adicionar</button></div>
-      <p class="hint" style="margin:6px 0 0">Separe várias por vírgula. Viram os itens do checklist de cada ND nova.</p></div>
+      <div style="display:flex;gap:8px"><input id="oCat" placeholder="Ex.: Mão de obra, Equipamento, Combustível"><button type="button" class="btn" data-act="oAddCat">Adicionar</button></div></div>
     <div class="field"><label for="oProx">Número da próxima ND</label><input id="oProx" inputmode="numeric" value="${esc(O.prox || (o ? proxNum(o) : ''))}" placeholder="Ex.: 28"></div>
-    <p class="hint">Depois da primeira ND, o app sugere o número seguinte sozinho.</p>
     <button class="btn pri full lg" data-act="salvarObra">Salvar</button>
     ${!O.novo ? `<div style="margin-top:8px"><button class="btn danger full" data-act="excluirObra">Excluir obra</button></div>` : ''}`, O.novo ? foco('oNum') : null);
 }
@@ -1482,8 +1620,7 @@ function drawND() {
     <label class="switch" style="margin:-6px 0 8px"><span>Paga pela consorciada</span><input type="checkbox" id="dPagaOk" ${N.paga ? 'checked' : ''}></label>
     ${!N.edit ? `<div class="field"><span class="flabel">Itens do checklist</span>
       ${o && o.cats.length ? `<div class="chips">${o.cats.map(c => `<button type="button" class="chip ${N.cats.includes(c.id) ? 'on' : ''}" data-act="dCat" data-id="${c.id}">${esc(c.nome)}</button>`).join('')}</div>
-      <p class="hint" style="margin:8px 0 0">Desmarque o que não entra neste mês. Dá para adicionar itens avulsos depois.</p>` : `<p class="hint" style="margin:0">Esta obra não tem categorias. Você pode adicionar itens depois, dentro da ND.</p>`}</div>
-      <p class="hint">A ND começa na etapa "${esc(etapas()[0].nome)}".</p>` : ''}
+      ` : `<p class="hint" style="margin:0">Esta obra não tem categorias.</p>`}</div>` : ''}
     <button class="btn pri full lg" data-act="salvarND">${N.edit ? 'Salvar' : 'Criar ND'}</button>
     ${N.edit ? `<div style="margin-top:8px"><button class="btn danger full" data-act="excluirND">Excluir ND</button></div>` : ''}`);
 }
@@ -1525,8 +1662,7 @@ function formHist(nid, hid) {
     <div class="field"><label for="hEm">Data e hora</label><input id="hEm" type="datetime-local" value="${h.em}"></div>
     ${h.obs != null ? `<div class="field"><label for="hObs">Observação</label><textarea id="hObs">${esc(h.obs)}</textarea></div>` : ''}
     <button class="btn pri full lg" data-act="salvarHist" data-id="${nid}|${hid}">Salvar</button>
-    <div style="margin-top:8px"><button class="btn danger full" data-act="excluirHist" data-id="${nid}|${hid}">Apagar registro</button></div>
-    <p class="hint" style="margin-top:12px">Apagar o registro não muda a etapa atual da ND.</p>`);
+    <div style="margin-top:8px"><button class="btn danger full" data-act="excluirHist" data-id="${nid}|${hid}">Apagar registro</button></div>`);
 }
 function formRodada(nid, rid) {
   const n = nd(nid), r = n && n.rodadas.find(x => x.id === rid); if (!r) return;
@@ -1549,7 +1685,7 @@ function drawEtapa() {
   openSheet(`${cab(E.novo ? 'Nova etapa' : 'Editar etapa')}
     <div class="field"><label for="eNome">Nome</label><input id="eNome" value="${esc(E.nome)}" placeholder="Ex.: Conferência com o engenheiro"></div>
     <div class="field"><span class="flabel">Tipo</span><div class="seg">${PAPEIS.map(p => `<button type="button" class="${(E.papel || '') === p.id ? 'on' : ''}" data-act="ePapel" data-id="${p.id}">${p.nome}</button>`).join('')}</div></div>
-    <p class="hint" style="margin-top:0">${({ '': 'Etapa comum de andamento.', resposta: 'A ND foi enviada e espera o OK ou a correção. Conta os dias úteis sem resposta e avisa.', correcao: 'Ao entrar nela, o app pergunta o que foi pedido e guarda no histórico de envios.', fim: 'A parte da Versátil terminou. A ND sai das pendências.' })[E.papel || '']}</p>
+    
     <button class="btn pri full lg" data-act="salvarEtapa">Salvar</button>
     ${!E.novo ? `<div style="margin-top:8px"><button class="btn danger full" data-act="excluirEtapa" ${uso ? 'disabled' : ''}>Excluir etapa</button></div>${uso ? `<p class="hint" style="margin-top:8px">Não dá para excluir: ${plural(uso, 'ND está', 'NDs estão')} nesta etapa agora.</p>` : ''}` : ''}`, foco('eNome'));
 }
@@ -1563,8 +1699,7 @@ function formItem(nid, iid) {
     <p class="hint" style="margin-top:-8px">${esc(ndTitulo(n))} · ${nomeMes(n.comp)}</p>
     <div class="field"><span class="flabel">Situação</span><div class="seg">${ST.map(s => `<button type="button" class="${it.st === s.id ? 'on' : ''}" data-act="itSt" data-id="${nid}|${iid}|${s.id}">${s.nome}</button>`).join('')}</div></div>
     ${it.st === 'sol' ? `<div class="two"><div class="field"><label for="itPara">Solicitado a</label><input id="itPara" list="dlPara" value="${esc(it.solPara || '')}" placeholder="Nome" data-it="${nid}|${iid}"><datalist id="dlPara">${nomes.map(x => `<option value="${esc(x)}">`).join('')}</datalist></div>
-      <div class="field"><label for="itSolEm">Em</label><input id="itSolEm" type="date" value="${it.solEm || todayStr()}" data-it="${nid}|${iid}"></div></div>
-      <p class="hint">Se não chegar em ${plural(cfg().docDias, 'dia útil', 'dias úteis')} (${dm(addUteis(it.solEm || todayStr(), cfg().docDias))}), quem tem esse aviso no cargo é notificado.</p>` : ''}
+      <div class="field"><label for="itSolEm">Em</label><input id="itSolEm" type="date" value="${it.solEm || todayStr()}" data-it="${nid}|${iid}"></div></div>` : ''}
     ${it.st === 'rec' ? `<div class="field"><label for="itRecEm">Recebido em</label><input id="itRecEm" type="date" value="${it.recEm || todayStr()}" data-it="${nid}|${iid}"></div>` : ''}
     ${it.st === 'lan' ? `<div class="field"><label for="itLanEm">Lançado em</label><input id="itLanEm" type="date" value="${it.lanEm || todayStr()}" data-it="${nid}|${iid}"></div>` : ''}
     <h4>Anotações deste item</h4>
@@ -1670,7 +1805,6 @@ function drawRec() {
 /* ---------- folga extra ---------- */
 function formFolga() {
   openSheet(`${cab('Folga extra')}
-    <p class="hint" style="margin-top:-8px">Dias que não contam como úteis, além dos feriados. Ex.: emenda, recesso de fim de ano.</p>
     <div class="two"><div class="field"><label for="fgDe">De</label><input id="fgDe" type="date" value="${todayStr()}"></div><div class="field"><label for="fgAte">Até</label><input id="fgAte" type="date" value="${todayStr()}"></div></div>
     <div class="field"><label for="fgNome">Motivo</label><input id="fgNome" placeholder="Ex.: Recesso"></div>
     <button class="btn pri full lg" data-act="salvarFolga">Adicionar</button>`);
@@ -1685,13 +1819,13 @@ function formUser(id) {
   openSheet(`${cab(UF.novo ? 'Novo usuário' : 'Editar usuário')}
     <div class="field"><label for="ufNome">Nome</label><input id="ufNome" value="${esc(UF.nome)}" placeholder="Nome e sobrenome"></div>
     <div class="field"><label for="ufLogin">Usuário (login)</label><input id="ufLogin" autocapitalize="off" value="${esc(UF.login)}" placeholder="ex.: ana.souza"></div>
-    <div class="field"><label for="ufCargo">Cargo</label><select id="ufCargo">${cargos().map(c => `<option value="${c.id}" ${c.id === UF.cargo ? 'selected' : ''}>${esc(c.nome)}</option>`).join('')}</select></div>
-    ${cargos().length < 2 ? `<p class="hint">Crie cargos na aba "Cargos e avisos" para separar quem recebe cada aviso.</p>` : ''}
+    <div class="field"><label for="ufCargo">Cargo</label><select id="ufCargo" ${souEu ? 'disabled' : ''}>${cargos().map(c => `<option value="${c.id}" ${c.id === UF.cargo ? 'selected' : ''}>${esc(c.nome)}</option>`).join('')}</select></div>
+    
     <button class="btn pri full lg" data-act="salvarUser">${UF.novo ? 'Criar usuário' : 'Salvar'}</button>
     ${!UF.novo && !souEu ? `<div class="actions" style="margin-top:8px">
       ${UF.removido ? `<button class="btn" data-act="reativarUser" data-id="${UF.id}">Reativar</button>` : `<button class="btn danger" data-act="removerUser" data-id="${UF.id}">Remover acesso</button>`}
       ${UF.aprovado && !UF.removido ? `<button class="btn" data-act="reaprovar" data-id="${UF.id}">Exigir nova aprovação</button>` : ''}</div>` : ''}
-    ${!UF.novo ? `<p class="hint" style="margin-top:12px">Criado em ${dmy(UF.criado)}. ${UF.removido ? 'Removido: não consegue mais entrar pelo app. Para cortar de vez, troque a senha da equipe.' : ''}</p>` : ''}`, UF.novo ? foco('ufNome') : null);
+    ${!UF.novo ? `<p class="hint" style="margin-top:12px">Criado em ${dmy(UF.criado)}${UF.removido ? ' · acesso removido' : ''}</p>` : ''}`, UF.novo ? foco('ufNome') : null);
 }
 let CG = null;
 function formCargo(id) {
@@ -1700,7 +1834,7 @@ function formCargo(id) {
   const uso = ativos().filter(u => u.cargo === CG.id).length;
   openSheet(`${cab(CG.novo ? 'Novo cargo' : 'Editar cargo')}
     <div class="field"><label for="cgNome">Nome do cargo</label><input id="cgNome" value="${esc(CG.nome)}" placeholder="Ex.: Financeiro"></div>
-    ${CG.novo ? `<p class="hint">Depois de criar, marque na tabela quais avisos este cargo recebe.</p>` : ''}
+    
     <button class="btn pri full lg" data-act="salvarCargo">Salvar</button>
     ${!CG.novo && CG.id !== 'adm' ? `<div style="margin-top:8px"><button class="btn danger full" data-act="excluirCargo" ${uso ? 'disabled' : ''}>Excluir cargo</button></div>${uso ? `<p class="hint" style="margin-top:8px">Não dá para excluir: ${plural(uso, 'pessoa está', 'pessoas estão')} neste cargo.</p>` : ''}` : ''}`, foco('cgNome'));
 }
@@ -1709,8 +1843,31 @@ function formTrocarSenha() {
     <div class="note warn">Depois da troca, todos precisam entrar de novo com a senha nova. Quem estiver sem internet só vê a mudança quando reconectar.</div>
     <div class="field"><label for="tsNova">Senha nova</label><input id="tsNova" type="password" autocomplete="new-password"></div>
     <div class="field"><label for="tsNova2">Repita a senha nova</label><input id="tsNova2" type="password" autocomplete="new-password"></div>
-    <p class="hint">Mínimo de 10 caracteres. Este aparelho continua conectado.</p>
     <button class="btn red full lg" data-act="trocarSenha" id="tsBtn">Trocar senha</button>`, foco('tsNova'));
+}
+let SC = null;
+function formSenhaCargo(cid) {
+  const c = cargo(cid); if (!c) return;
+  SC = cid;
+  const tem = !!portasInfo()[cid];
+  openSheet(`${cab(`${tem ? 'Trocar' : 'Definir'} senha · ${esc(c.nome)}`)}
+    ${tem && portasAtivas() ? `<div class="note warn">Quem entrou com a senha atual deste cargo sai do app e precisa entrar com a nova.</div>` : ''}
+    <div class="field"><label for="scNova">Senha nova</label><input id="scNova" type="password" autocomplete="new-password"></div>
+    <div class="field"><label for="scNova2">Repita a senha nova</label><input id="scNova2" type="password" autocomplete="new-password"></div>
+    ${PK ? '' : `<div class="field"><label for="scAdm">Sua senha de administrador</label><input id="scAdm" type="password" autocomplete="current-password"></div>`}
+    <button class="btn pri full lg" data-act="salvarSenhaCargo" id="scBtn">${tem ? 'Trocar senha' : 'Definir senha'}</button>`, foco('scNova'));
+}
+let PKFN = null;
+function formPK(fn) {
+  PKFN = fn;
+  openSheet(`${cab('Senha de administrador')}
+    <div class="field"><input id="pkSenha" type="password" autocomplete="current-password" placeholder="Senha de administrador"></div>
+    <button class="btn pri full lg" data-act="pkOk" id="pkBtn">Continuar</button>`, foco('pkSenha'));
+}
+/* roda uma ação que precisa das chaves das portas; se faltarem neste aparelho, pede a senha de administrador antes */
+async function comPK(fn) {
+  try { return await fn(); }
+  catch (e) { if (e.message === 'pk') { formPK(fn); return; } throw e; }
 }
 function formSenhaAdm() {
   openSheet(`${cab('Senha de administrador')}
@@ -1721,11 +1878,9 @@ function formSenhaAdm() {
 }
 function formV1() {
   openSheet(`${cab('Trazer dados da v1')}
-    <p class="hint" style="margin-top:-6px">Use a senha de sincronização que você usava no app antigo.</p>
     <div class="field"><label for="v1Senha">Senha de sincronização da v1</label><input id="v1Senha" type="password" autocomplete="off"></div>
     <div class="field"><span class="flabel">Se já houver dados aqui</span><div class="seg" id="v1Modo"><button type="button" class="on" data-act="v1Modo" data-id="juntar">Juntar</button><button type="button" data-act="v1Modo" data-id="subst">Substituir</button></div></div>
     <button class="btn pri full lg" data-act="importarV1" id="v1Btn">Importar</button>
-    <p class="hint" style="margin-top:14px">Ou escolha um arquivo de backup (.json) exportado pela v1:</p>
     <button class="btn full" data-act="importar">Escolher arquivo de backup</button>`, foco('v1Senha'));
 }
 
@@ -1733,7 +1888,6 @@ function formV1() {
 function formExcel() {
   const ate = compPadrao(), de = addM(ate, -5);
   openSheet(`${cab('Exportar para Excel')}
-    <p class="hint" style="margin-top:-6px">Planilha com três abas: NDs emitidas, NDs recebidas e tarefas, com as datas de cada etapa.</p>
     <div class="two"><div class="field"><label for="xDe">Competência de</label><input id="xDe" type="month" value="${de}"></div><div class="field"><label for="xAte">até</label><input id="xAte" type="month" value="${ate}"></div></div>
     <button class="btn pri full lg" data-act="gerarExcel">Gerar planilha</button>`);
 }
@@ -2186,7 +2340,7 @@ function vStatus() {
   if (ui.stObra && !obra(ui.stObra)) ui.stObra = '';
   if (ui.stEmp && !empresasFiltro().some(e => e[0] === ui.stEmp)) ui.stEmp = '';
   const meses = mesesStatus(), t = somaStatus(), atual = compPadrao(), linhas = linhasFiltradas(), { de, ate } = periodoStatus(), pa = presetAtivo();
-  if (!linhasStatus().length) return `<div class="ph"><div><h1>Status</h1></div></div><div class="card"><div class="empty">Cadastre as obras para ver o status.</div></div>`;
+  if (!linhasStatus().length) return `<div class="ph"><div><h1>Status</h1></div></div><div class="card"><div class="empty">Nenhuma obra cadastrada.</div></div>`;
   const legenda = ORD_CEL.map(k => `<span class="lg"><i class="sw ${k}"></i>${ST_CEL[k].nome}</span>`).join('');
   const presets = [['12', 'Últimos 12 meses'], ['ano', 'Este ano'], ['tudo', 'Tudo']];
   const filtros = `<div class="card stfil">
@@ -2194,7 +2348,7 @@ function vStatus() {
     <div class="fg"><label for="stEmpSel">Empresa</label><select id="stEmpSel" data-sel="stEmp"><option value="">Todas as empresas</option>${empresasFiltro().map(([id, nome]) => `<option value="${id}" ${ui.stEmp === id ? 'selected' : ''}>${esc(nome)}</option>`).join('')}</select></div>
     <div class="fg"><label>Período <span class="seg mini modo">${[['mes', 'Por mês'], ['ano', 'Por ano']].map(([k, tx]) => `<button class="${modoPer() === k ? 'on' : ''}" data-act="stModo" data-id="${k}">${tx}</button>`).join('')}</span></label>${campoPeriodo(de, ate)}
       <div class="seg mini">${presets.map(([k, tx]) => `<button class="${pa === k ? 'on' : ''}" data-act="stPer" data-id="${k}">${tx}</button>`).join('')}</div></div>
-    <div class="fg"><label>Situação <span class="muted" style="font-weight:400">(pode marcar várias)</span></label><div class="chips">${FILTRO_ST.map(([k, tx]) => `<button class="chip stc ${k} ${stSel().includes(k) ? 'on' : ''}" data-act="stSt" data-id="${k}"><i class="sw ${k}"></i>${tx}</button>`).join('')}</div></div>
+    <div class="fg"><label>Situação</label><div class="chips">${FILTRO_ST.map(([k, tx]) => `<button class="chip stc ${k} ${stSel().includes(k) ? 'on' : ''}" data-act="stSt" data-id="${k}"><i class="sw ${k}"></i>${tx}</button>`).join('')}</div></div>
     ${filtrosAtivos() ? `<button class="btn ghost sm limpar" data-act="stLimpar">${ico('x')}Limpar filtros</button>` : ''}
   </div>`;
   const corpo = linhas.map(({ o, emps }) => {
@@ -2211,7 +2365,7 @@ function vStatus() {
       return `<tr><th class="stk emp" scope="row">${esc(empNome(o, emp))}</th>${tds}<td class="tot num">${temValor ? valorCel(soma) : ''}</td></tr>`;
     }).join('');
   }).join('');
-  return `<div class="ph"><div><h1>Status</h1><p>Valor e situação de cada ND por mês. Atualiza sozinho com o andamento das NDs.</p></div><div class="sp"></div>
+  return `<div class="ph"><div><h1>Status</h1></div><div class="sp"></div>
     <div class="acts"><select data-sel="stPrec" aria-label="Precisão dos valores" style="width:auto;height:32px">${PRECISOES.map(([k, tx]) => `<option value="${k}" ${PREC === k ? 'selected' : ''}>Valores: ${tx}</option>`).join('')}</select>
     <button class="btn" data-act="stExcel">Exportar Excel</button></div></div>
   ${filtros}
@@ -2225,8 +2379,7 @@ function vStatus() {
     <div class="ch"><div class="legenda">${legenda}</div><div class="sp"></div><span class="c">${esc(descFiltros())}</span></div>
     <div class="tw stw"><table class="stt p-${PREC}"><thead><tr><th class="stk"></th>${meses.map(m => `<th class="${m === atual ? 'cur' : ''}">${mesCurto(m)}</th>`).join('')}<th class="tot">Total</th></tr></thead><tbody>${corpo}</tbody></table></div>
   </div>
-  ${vPdfsStatus()}
-  <p class="muted" style="font-size:12.5px;margin-top:10px">Clique numa célula para ver o valor, marcar como paga, anexar ou baixar o PDF. A linha da Versátil vem das NDs emitidas, e as das consorciadas, das NDs recebidas. A coluna Total soma só o que passa pelos filtros.</p>`;
+  ${vPdfsStatus()}`;
 }
 
 /* ---------- PDFs anexados (respeita os filtros) ---------- */
@@ -2352,14 +2505,14 @@ function formCelula(oid, emp, comp) {
     <label class="switch" style="margin-top:-6px"><span>Paga</span><input type="checkbox" id="cePagaOk" ${obj && obj.paga ? 'checked' : ''}></label>`;
   let html = `${cab(tit)}<div style="margin:-6px 0 16px;display:flex;gap:8px;flex-wrap:wrap;align-items:center">${pill(c.st)}${c.tipo === 'nd' ? `<span class="muted" style="font-size:12.5px">ND ${esc(c.obj.num)} · ${esc(etNome(c.obj.etapa))}</span>` : c.tipo === 'rec' ? `<span class="muted" style="font-size:12.5px">${c.obj.num ? 'ND ' + esc(c.obj.num) + ' · ' : ''}${esc(REC_ST[c.obj.st].nome)}</span>` : c.tipo === 'grade' ? `<span class="muted" style="font-size:12.5px">Registro manual</span>` : ''}</div>`;
   if (c.tipo === 'nd' || c.tipo === 'rec') {
-    html += camposValor(c.obj) + `<p class="hint">A situação segue o andamento da ND. Para mudar, ${c.tipo === 'nd' ? 'avance as etapas dentro dela' : 'registre o próximo passo na ND recebida'}.</p>
+    html += camposValor(c.obj) + `
       <div class="actions">${pode(c.tipo === 'nd' ? 'nds' : 'recebidas') ? `<button class="btn" data-act="${c.tipo === 'nd' ? 'abrirND' : 'abrirRec'}" data-id="${c.obj.id}">Abrir ND</button>` : ''}<button class="btn pri" data-act="salvarCel">Salvar</button></div>`;
   } else {
     const g = c.tipo === 'grade' ? c.obj : null, st = g ? g.st : (emp === 'v' ? 'aguard' : 'env');
     html += `<div class="field"><span class="flabel">Situação</span><div class="seg" id="ceSt">${ORD_CEL.map(k => `<button type="button" class="${st === k ? 'on' : ''}" data-act="ceSt" data-id="${k}">${ST_CEL[k].curto}</button>`).join('')}</div></div>
       ${camposValor(g)}
       <div class="actions"><button class="btn pri" data-act="salvarCel">Salvar</button></div>
-      ${!g && pode(emp === 'v' ? 'nds' : 'recebidas') ? `<p class="hint" style="margin-top:12px">${emp === 'v' ? 'Para acompanhar etapas e checklist,' : 'Para acompanhar análise e revisões,'} <button class="lk" data-act="${emp === 'v' ? 'celCriarND' : 'celCriarRec'}">${emp === 'v' ? 'crie a ND no app' : 'registre a ND recebida'}</button>. O registro manual serve para meses antigos.</p>` : !g ? '' : `<div style="margin-top:8px"><button class="btn danger full" data-act="excluirCel">Apagar registro</button></div>`}`;
+      ${!g && pode(emp === 'v' ? 'nds' : 'recebidas') ? `<div style="margin-top:8px"><button class="btn full" data-act="${emp === 'v' ? 'celCriarND' : 'celCriarRec'}">${emp === 'v' ? 'Criar a ND no app' : 'Registrar a ND recebida'}</button></div>` : !g ? '' : `<div style="margin-top:8px"><button class="btn danger full" data-act="excluirCel">Apagar registro</button></div>`}`;
   }
   html += c.ref ? `<h4>Arquivos</h4>${blocoArquivos(c.ref)}` : `<p class="hint" style="margin-top:16px">Salve a situação para poder anexar o PDF.</p>`;
   openSheet(html);
@@ -2955,10 +3108,10 @@ const A = {
       else d.users.push({ id: UF.id, nome, login, cargo: cg, aprovado: false, criado: nowStr() });
     }), novo ? 'Usuário criado' : 'Usuário atualizado')) {
       reg(`${novo ? 'criou' : 'editou'} o usuário ${nome} (${login})`); save(); closeSheet(); render();
-      if (novo) openSheet(`${cab('Usuário criado')}<p style="margin-bottom:12px">Passe para <b>${esc(nome)}</b>:</p><div class="lst"><div class="r"><span>Endereço do app<small>${esc(location.href.split('?')[0].replace(/index\.html$/, ''))}</small></span></div><div class="r"><span>Usuário<small class="mono" style="font-size:13px;color:var(--ink)">${esc(login)}</small></span></div><div class="r"><span>Senha<small>a senha da equipe</small></span></div></div><p class="hint" style="margin-top:4px">No primeiro acesso, o pedido aparece aqui para você aprovar.</p><button class="btn pri full" data-act="fechar">Ok</button>`);
+      if (novo) openSheet(`${cab('Usuário criado')}<p style="margin-bottom:12px">Passe para <b>${esc(nome)}</b>:</p><div class="lst"><div class="r"><span>Endereço do app<small>${esc(location.href.split('?')[0].replace(/index\.html$/, ''))}</small></span></div><div class="r"><span>Usuário<small class="mono" style="font-size:13px;color:var(--ink)">${esc(login)}</small></span></div><div class="r"><span>Senha<small>${portasInfo()[cg] ? `a senha do cargo ${esc((cargo(cg) || {}).nome || '')}` : portasAtivas() ? `defina antes a senha do cargo ${esc((cargo(cg) || {}).nome || '')}` : 'a senha da equipe'}</small></span></div></div><button class="btn pri full" data-act="fechar">Ok</button>`);
     }
   },
-  removerUser: id => confirmar(`Remover o acesso de ${nomeU(id)}? A pessoa sai do app no próximo uso. Para cortar de vez, troque também a senha da equipe.`, 'Remover', async () => {
+  removerUser: id => confirmar(`Remover o acesso de ${nomeU(id)}? A pessoa sai do app no próximo uso. Para cortar de vez, troque também a senha ${portasAtivas() ? 'do cargo dela' : 'da equipe'}.`, 'Remover', async () => {
     if (await admFaz(() => mudarDir(d => { const u = d.users.find(x => x.id === id); u.removido = true; }), 'Acesso removido')) {
       S.pedidos = S.pedidos.filter(p => p.id !== id); S.subs = S.subs.filter(x => x.uid !== id); reg(`removeu o acesso de ${nomeU(id)}`); save(); closeSheet(); render();
     }
@@ -2976,7 +3129,7 @@ const A = {
     if (cargos().some(c => c.id !== CG.id && norm(c.nome) === norm(nome))) { toast('Esse cargo já existe'); return; }
     if (await admFaz(() => mudarDir(d => { const c = d.cargos.find(x => x.id === CG.id); if (c) c.nome = nome; else d.cargos.push({ id: CG.id, nome, avisos: CG.avisos }); }), 'Cargo salvo')) { ui.admTab = 'cargos'; closeSheet(); render(); }
   },
-  excluirCargo: () => confirmar(`Excluir o cargo "${CG.nome}"?`, 'Excluir', async () => { if (await admFaz(() => mudarDir(d => { d.cargos = d.cargos.filter(c => c.id !== CG.id); }), 'Cargo excluído')) closeSheet(); }),
+  excluirCargo: () => confirmar(`Excluir o cargo "${CG.nome}"?`, 'Excluir', () => comPK(async () => { const cid = CG.id; await apagarPortaCargo(cid); if (await admFaz(() => mudarDir(d => { d.cargos = d.cargos.filter(c => c.id !== cid); }), 'Cargo excluído')) closeSheet(); })),
   reassinar: () => admFaz(() => mudarDir(() => {}), 'Lista regravada'),
   formTrocarSenha: () => { if (!ADMK) { toast('Desbloqueie a administração primeiro'); return; } formTrocarSenha(); },
   trocarSenha: async () => {
@@ -2984,10 +3137,39 @@ const A = {
     if (a.length < 10) { toast('Use pelo menos 10 caracteres'); return; }
     if (a !== b) { toast('As senhas não são iguais'); return; }
     ocupado('tsBtn', 'Trocando…');
-    try { await trocarSenha(a); closeSheet(); render(); openSheet(`${cab('Senha trocada')}<p style="margin-bottom:16px">Pronto. Passe a senha nova para quem continua na equipe. Os outros aparelhos vão pedir para entrar de novo.</p><button class="btn pri full" data-act="fechar">Ok</button>`); }
-    catch (e) { ocupado('tsBtn'); toast(e.message || 'Não consegui trocar a senha'); }
+    const fim = () => { closeSheet(); render(); toast('Senha da equipe trocada'); };
+    try { await trocarSenha(a); fim(); }
+    catch (e) { ocupado('tsBtn'); if (e.message === 'pk') formPK(async () => { await trocarSenha(a); fim(); }); else toast(e.message || 'Não consegui trocar a senha'); }
   },
   formSenhaAdm: () => formSenhaAdm(),
+  senhaCargo: id => { if (!ADMK) { toast('Desbloqueie a administração primeiro'); return; } formSenhaCargo(id); },
+  salvarSenhaCargo: async () => {
+    const a = val('scNova'), b = val('scNova2'), adm = $('#scAdm') ? val('scAdm') : null;
+    if (a.length < 8) { toast('Use pelo menos 8 caracteres'); return; }
+    if (a !== b) { toast('As senhas não são iguais'); return; }
+    if (adm != null && !adm) { toast('Digite sua senha de administrador'); return; }
+    const nome = (cargo(SC) || {}).nome || '', tinha = !!portasInfo()[SC];
+    ocupado('scBtn', 'Gravando…');
+    try {
+      if (adm != null) { try { await abrirPortas(adm); } catch (e) { throw new Error('Senha de administrador incorreta'); } }
+      await definirSenhaCargo(SC, a);
+      closeSheet(); render(); toast(`Senha de ${nome} ${tinha ? 'trocada' : 'definida'}`);
+    } catch (e) { ocupado('scBtn'); toast(e.message === 'pk' ? 'Digite de novo sua senha de administrador' : (e.message || 'Não consegui gravar a senha')); if (e.message === 'pk') formSenhaCargo(SC); }
+  },
+  ativarSenhas: () => {
+    if (!ADMK) { toast('Desbloqueie a administração primeiro'); return; }
+    confirmar('Ativar as senhas por cargo? A senha da equipe deixa de funcionar e cada pessoa passa a entrar com a senha do seu cargo.', 'Ativar', () => comPK(async () => {
+      toast('Ativando…');
+      try { await ativarSenhas(); render(); toast('Senhas por cargo ativadas'); }
+      catch (e) { if (e.message === 'pk') throw e; toast(e.message || 'Não consegui ativar'); }
+    }), false);
+  },
+  pkOk: async () => {
+    ocupado('pkBtn', 'Conferindo…');
+    try { await abrirPortas(val('pkSenha')); } catch (e) { ocupado('pkBtn'); toast('Senha de administrador incorreta'); return; }
+    const fn = PKFN; PKFN = null; closeSheet();
+    if (fn) { try { await fn(); } catch (e) { toast(e.message === 'pk' ? 'Não consegui abrir as senhas' : (e.message || 'Não consegui concluir')); } }
+  },
   trocarSenhaAdm: async () => {
     const atual = val('saAtual'), a = val('saNova'), b = val('saNova2');
     if (a.length < 8) { toast('Use pelo menos 8 caracteres'); return; }
@@ -2998,6 +3180,13 @@ const A = {
       const jwk = JSON.parse(dec.decode(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: unb64(rec.priv.iv) }, await aesDeSenha(atual, rec.priv.salt), unb64(rec.priv.ct))));
       const salt = b64(crypto.getRandomValues(new Uint8Array(16))), iv = crypto.getRandomValues(new Uint8Array(12));
       const ct = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, await aesDeSenha(a, salt), enc.encode(JSON.stringify(jwk))));
+      const pr = portasRec();
+      if (pr && pr.ct) {
+        const mapa = JSON.parse(dec.decode(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: unb64(pr.iv) }, await aesDeSenha(atual, pr.salt), unb64(pr.ct))));
+        const ps = b64(crypto.getRandomValues(new Uint8Array(16))), pk = await aesDeSenha(a, ps);
+        await gravarPortasCom(mapa, pk, ps);
+        PK = { k: pk, salt: ps }; try { await idb('readwrite', st => st.put(PK, 'pk')); } catch (e) {}
+      }
       rec.priv = { salt, iv: b64(iv), ct: b64(ct) };
       save(); closeSheet(); toast('Senha de administrador trocada');
     } catch (e) { ocupado('saBtn'); toast('Senha atual incorreta'); }
