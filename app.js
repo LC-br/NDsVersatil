@@ -2,7 +2,7 @@
 /* =========================================================
    NDs · Versátil — versão 2 (multiusuário)
    ========================================================= */
-const VERSAO = '3.0';
+const VERSAO = '3.1';
 const KEY = 'nds2.dados', KEY_SYNC = 'nds2.sync', KEY_EU = 'nds2.eu', KEY_DIR = 'nds2.dirOk', KEY_PIN = 'nds2.admPub';
 const SALT = 'versatil-nds-v2', SALT_V1 = 'versatil-nds-v1';
 const SYNC_URL = 'https://caderno-sync.lc-br.workers.dev';
@@ -1106,8 +1106,25 @@ function barraCheck(n) {
   const ok = c('lan') + c('na');
   return `<div class="prog"><div class="t">${['lan', 'na', 'rec', 'sol'].map(k => c(k) ? `<i style="width:${w(k)};background:${ST_COR[k]}"></i>` : '').join('')}</div><small class="num">${ok}/${tot}</small></div>`;
 }
+/* valor fora do padrão: compara com a média dos últimos 6 meses com valor da mesma obra (NDs do app e histórico da Status) */
+function mediaValor(oid, comp) {
+  const l = [];
+  for (let i = 1; i <= 24 && l.length < 6; i++) {
+    const ym = addM(comp, -i), n = ndDe(oid, ym), g = gradeDe(oid, 'v', ym), v = n && n.valor != null ? n.valor : g && g.valor != null ? g.valor : null;
+    if (v != null && v > 0) l.push(v);
+  }
+  return l.length >= 3 ? { media: l.reduce((a, b) => a + b, 0) / l.length, n: l.length } : null;
+}
+function desvioValor(n) {
+  if (!n || n.valor == null) return null;
+  const m = mediaValor(n.obra, n.comp); if (!m) return null;
+  const pct = Math.round((n.valor - m.media) / m.media * 100);
+  return Math.abs(pct) >= 25 ? { pct, ...m } : null;
+}
+const txtDesvio = d => `${Math.abs(d.pct)}% ${d.pct > 0 ? 'acima' : 'abaixo'} da média`;
 function flagsND(n) {
   const f = [], sr = semResposta(n), at = docsAtrasados(n).length, rod = n.rodadas.filter(r => r.res === 'correcao').length;
+  const dv = !foiEnviada(n) && desvioValor(n); if (dv) f.push(['', `Valor ${txtDesvio(dv)}`]);
   if (!foiEnviada(n) && difUteis(todayStr(), prazoData(n.comp)) < 0) f.push(['bad', 'Prazo vencido']);
   if (sr) f.push(['bad', `Sem resposta · ${plural(sr, 'dia útil', 'dias úteis')}`]);
   if (papel(n.etapa) === 'correcao' && rod) f.push(['', `${rod}ª rodada`]);
@@ -1675,6 +1692,8 @@ function addCatsObra() { val('oCat').split(',').map(x => x.trim()).filter(Boolea
 
 /* ---------- ND ---------- */
 let N = null;
+/* itens da ND do mês anterior que não chegaram (pendente ou solicitado) */
+function pendAnteriores(oid, comp) { const a = oid && comp && ndDe(oid, addM(comp, -1)); return a ? a.itens.filter(i => i.st === 'pend' || i.st === 'sol') : []; }
 function formND(oid, comp, ndId) {
   const n = ndId ? nd(ndId) : null;
   if (n) {
@@ -1684,19 +1703,19 @@ function formND(oid, comp, ndId) {
   else {
     const o = obra(oid) || obrasOrd().find(x => !ndDe(x.id, comp || compPadrao())) || obrasOrd()[0];
     if (!o) { toast('Cadastre uma obra primeiro'); return; }
-    N = { obra: o.id, comp: comp || compPadrao(), num: proxNum(o), cats: o.cats.map(c => c.id), resp: (usuarios().find(u => u.admin) || {}).id || EU.uid };
+    N = { obra: o.id, comp: comp || compPadrao(), num: proxNum(o), cats: o.cats.map(c => c.id), resp: (usuarios().find(u => u.admin) || {}).id || EU.uid, trazer: true };
   }
   drawND();
 }
 function lerND() {
   if (!$('#dComp')) return; N.comp = val('dComp') || N.comp; N.num = val('dNum').trim(); N.resp = val('dResp') || N.resp; if ($('#dObra')) N.obra = val('dObra');
-  N.valorTxt = val('dValor'); const pe = val('dPaga'); N.paga = $('#dPagaOk').checked ? (pe || true) : null;
+  N.valorTxt = val('dValor'); const pe = val('dPaga'); N.paga = $('#dPagaOk').checked ? (pe || true) : null; if ($('#dTrazer')) N.trazer = $('#dTrazer').checked;
 }
 function drawND() {
   const o = obra(N.obra);
   openSheet(`${cab(N.edit ? 'Editar ND' : 'Nova ND')}
     ${N.edit ? `<p class="hint" style="margin-top:-8px">${esc(obraNome(o))}</p>` : `<div class="field"><label for="dObra">Obra</label><select id="dObra" data-redraw="nd">${obrasOrd().map(x => `<option value="${x.id}" ${x.id === N.obra ? 'selected' : ''}>${esc(obraNome(x))}${x.consorcio ? ' · ' + esc(x.consorcio) : ''}</option>`).join('')}</select></div>`}
-    <div class="two"><div class="field"><label for="dComp">Competência</label><input id="dComp" type="month" value="${N.comp}"></div>
+    <div class="two"><div class="field"><label for="dComp">Competência</label><input id="dComp" type="month" value="${N.comp}" data-redraw="nd"></div>
     <div class="field"><label for="dNum">Número da ND</label><input id="dNum" inputmode="numeric" value="${esc(N.num)}"></div></div>
     <div class="field"><label for="dResp">Responsável</label>${selUser('dResp', N.resp)}</div>
     <div class="two"><div class="field"><label for="dValor">Valor (R$)</label><input id="dValor" inputmode="decimal" value="${esc(N.valorTxt ?? valorTxt(N.valor))}" placeholder="0,00"></div>
@@ -1704,7 +1723,8 @@ function drawND() {
     <label class="switch" style="margin:-6px 0 8px"><span>Paga pela consorciada</span><input type="checkbox" id="dPagaOk" ${N.paga ? 'checked' : ''}></label>
     ${!N.edit ? `<div class="field"><span class="flabel">Itens do checklist</span>
       ${o && o.cats.length ? `<div class="chips">${o.cats.map(c => `<button type="button" class="chip ${N.cats.includes(c.id) ? 'on' : ''}" data-act="dCat" data-id="${c.id}">${esc(c.nome)}</button>`).join('')}</div>
-      ` : `<p class="hint" style="margin:0">Esta obra não tem categorias.</p>`}</div>` : ''}
+      ` : `<p class="hint" style="margin:0">Esta obra não tem categorias.</p>`}</div>
+      ${(() => { const pp = pendAnteriores(N.obra, N.comp); return pp.length ? `<label class="switch" style="margin:-4px 0 12px"><span>Trazer ${plural(pp.length, 'pendência', 'pendências')} de ${mesCurto(addM(N.comp, -1))}<small class="muted" style="display:block;font-size:12px">${esc(pp.map(i => i.nome).join(', '))}</small></span><input type="checkbox" id="dTrazer" ${N.trazer ? 'checked' : ''}></label>` : ''; })()}` : ''}
     <button class="btn pri full lg" data-act="salvarND">${N.edit ? 'Salvar' : 'Criar ND'}</button>
     ${N.edit ? `<div style="margin-top:8px"><button class="btn danger full" data-act="excluirND">Excluir ND</button></div>` : ''}`);
 }
@@ -1724,8 +1744,10 @@ function aplicarEtapa(n, eid, em, pedido) {
   n.etapa = eid;
   reg(`moveu para "${etNome(eid)}"${pedido ? ': ' + pedido : ''}`, n.id);
 }
-function irEtapa(nid, eid) {
+function irEtapa(nid, eid, conferido) {
   const n = nd(nid); if (!n || n.etapa === eid) return;
+  const dv = !conferido && papel(eid) === 'resposta' && !foiEnviada(n) && desvioValor(n);
+  if (dv) { confirmar(`O valor desta ND (${brl(n.valor)}) está ${txtDesvio(dv)} dos últimos ${dv.n} meses (${brl(dv.media)}). Avançar mesmo assim?`, 'Avançar', () => { closeSheet(); irEtapa(nid, eid, true); }, false); return; }
   if (papel(eid) === 'correcao') { formCorrecao(nid, eid); return; }
   const antes = structuredClone(n), nLog = S.log.length;
   aplicarEtapa(n, eid, nowStr());
@@ -2976,6 +2998,7 @@ const A = {
     const n = { id: idFixo('nd', N.obra, N.comp), obra: N.obra, comp: N.comp, num: N.num, etapa: e0.id, criada: agora, resp: N.resp, por: EU.uid,
       hist: [{ id: uid(), etapa: e0.id, em: agora, por: EU.uid }], rodadas: [], notas: [],
       itens: o.cats.filter(c => N.cats.includes(c.id)).map(c => ({ id: uid(), cat: c.id, nome: c.nome, st: 'pend', notas: [] })) };
+    if (N.trazer) { const ant = mesCurto(addM(N.comp, -1)); for (const i of pendAnteriores(N.obra, N.comp)) n.itens.push({ id: uid(), nome: `${i.nome} (${ant})`, st: i.st, ...(i.solPara ? { solPara: i.solPara } : {}), ...(i.solEm ? { solEm: i.solEm } : {}), notas: structuredClone(i.notas || []), de: i.id }); }
     if (valor != null) n.valor = valor; if (N.paga) n.paga = N.paga;
     adotarGrade(n.obra, 'v', n.comp, n, 'nd:' + n.id);
     S.nds.push(n);
@@ -3940,7 +3963,7 @@ document.addEventListener('change', async e => {
   if (t.dataset.sel === 'stObra') { ui.stObra = t.value; render(); return; }
   if (t.dataset.sel === 'stEmp') { ui.stEmp = t.value; render(); return; }
   if (t.dataset.sel === 'stPrec') { PREC = t.value; try { localStorage.setItem('nds2.stPrec', PREC); } catch (e) {} render(); return; }
-  if (t.dataset.redraw === 'nd') { lerND(); const o = obra(N.obra); N.num = proxNum(o); N.cats = o.cats.map(c => c.id); drawND(); return; }
+  if (t.dataset.redraw === 'nd') { lerND(); if (t.id === 'dObra') { const o = obra(N.obra); N.num = proxNum(o); N.cats = o.cats.map(c => c.id); } drawND(); return; }
   if (t.dataset.aba) {
     const [cid, k] = partes(t.dataset.aba), v = t.checked;
     await admFaz(() => mudarDir(d => { const c = d.cargos.find(x => x.id === cid); const l = Array.isArray(c.abas) ? c.abas : PERMS.map(p => p[0]); c.abas = v ? [...new Set([...l, k])] : l.filter(x => x !== k); }));
